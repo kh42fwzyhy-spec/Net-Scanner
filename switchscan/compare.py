@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from .hardware import is_fault, is_poe_fault
+from .hardware import is_fault, is_healthy, is_poe_fault
 from .health import COUNTERS
 from .model import Change, Device, Interface, Topology
 from .topology import locate_endpoints
@@ -74,18 +74,22 @@ def local_range(start: str, end: str) -> str:
 
 
 def compare_with_previous(topo: Topology, out_dir: Path) -> None:
-    """Compare with the last scan of the same name, and look up which MACs older ones saw."""
+    """Compare with the last scan of the same name, and look up which MACs and IPs older ones saw."""
     previous = None
     seen: dict[str, str] = {}
+    ips: dict[str, str] = {}
     for old in earlier_scans(out_dir):
         previous = previous or old
         for d in old.devices:
             for m in d.mac_table:
                 seen.setdefault(m.mac, old.scanned_at)
-        if old.seen_before:  # it already sums up the ones before it
-            seen = old.seen_before | seen
+                if m.ip:
+                    ips.setdefault(m.mac, m.ip)
+        seen = (old.seen_before or {}) | seen
+        if old.last_ips is not None:  # it already sums up the ones before it
+            ips = old.last_ips | ips
             break
-    topo.seen_before = seen
+    topo.seen_before, topo.last_ips = seen, ips
     compare_with(topo, previous)
 
 
@@ -260,7 +264,9 @@ def _device(old: Device, new: Device, elapsed: timedelta | None) -> list[Change]
         status = {r.item: r.status for r in old.environment}
         for r in new.environment:
             was_status = status.get(r.item, "")
-            if not set(was_status.split(", ")) <= set(r.status.split(", ")):  # older scans split "OK, GREEN" in two
+            # "OK", "GREEN" and "OK, GREEN" are the same thing, written by different versions of this program
+            a, b = ({p for p in s.split(", ") if not is_healthy(p)} for s in (was_status, r.status))
+            if a != b:
                 changed("Environment", r.item, "status changed", was_status, r.status, warn=is_fault(r.status))
     poe = {p.port: p for p in old.poe}
     for p in new.poe:
@@ -305,7 +311,8 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
 
     def device(mac: str, e) -> str:
         # Phones and tablets make up addresses like these, and change them from time to time
-        notes = [e.ip] if e.ip else []
+        last_ip = (new.last_ips or {}).get(mac)
+        notes = [e.ip] if e.ip else [f"last known IP {last_ip}"] if last_ip else []
         if int(mac[:2], 16) & 2:
             notes.append("randomised address")
         return mac + (f" ({', '.join(notes)})" if notes else "")

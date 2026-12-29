@@ -63,7 +63,10 @@ def parse_environment(text: str) -> list[Reading]:
             else:
                 temperature = add(f"{m[1]} temperature".strip().capitalize(), f"{m[2]} °C", "")
         elif temperature and (m := re.match(r"(?:.*\s)?Temperature State *: *(\S+)", line, re.I)):
-            temperature.status = f"{temperature.status}, {m[1]}" if temperature.status else m[1]
+            if not temperature.status:
+                temperature.status = m[1]
+            elif not (is_healthy(temperature.status) and is_healthy(m[1])):  # "OK, GREEN" would say it twice
+                temperature.status += f", {m[1]}"
         elif temperature and (m := re.match(r"(Yellow|Red) Threshold *: *(-?\d+)", line, re.I)):
             temperature.reading += f", {m[1].lower()} at {m[2]} °C"
         elif m := re.match(r"(\d+)\s+(\d+)\s+(\d+)\s+(\S+)(?:\s+\S.*)?$", line):  # fan table
@@ -148,6 +151,10 @@ def parse_inventory(text: str) -> list[InventoryItem]:
             out.append(InventoryItem(name, description, model=m[1], version=m[2], serial=m[3]))
             name = description = ""
     return out
+
+
+def is_healthy(status: str) -> bool:
+    return status.upper() in ("OK", "GREEN")
 
 
 def is_fault(status: str) -> bool:

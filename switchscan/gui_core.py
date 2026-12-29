@@ -280,7 +280,7 @@ TABLES: dict[str, list[str]] = {
     "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
     "Port errors": ["Switch", "Port", "Description", "Status", "Err-disabled", "Input errors", "CRC",
                     "Output errors", "Input discards", "Output discards"],
-    "Switch logs": ["Switch", "Time", "Severity", "Code", "Port", "Message", "Switch's own time"],
+    "Switch logs": ["Switch", "Time", "Severity", "Code", "Port", "Message", "Switch's own time", "Notes"],
     **{title: ["Switch", *columns] for title, (_, columns, _) in HEALTH_TABLES.items()},
     "Links": ["Device A", "Port A", "Device B", "Port B", "Seen by"],
     "Neighbors": ["Switch", "Port", "Protocol", "Neighbor", "Neighbor port", "Address", "Platform", "Capabilities"],

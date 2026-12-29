@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .compare import local_range, local_time, sentence
 from .health import check_summary, port_errors, shown_severity
-from .logtime import display
+from .logtime import display, note
 from .model import Topology
 from .util import natural_key, norm_hostname, norm_ifname
 
@@ -79,7 +79,7 @@ def port_summary(device) -> list[dict]:
 
 PORT_ERROR_COLUMNS = ["port", "description", "oper", "err_disabled", "in_errors", "crc_errors", "out_errors",
                       "in_discards", "out_discards"]
-LOG_COLUMNS = ["time", "severity", "code", "port", "message", "switch_time"]
+LOG_COLUMNS = ["time", "severity", "code", "port", "message", "switch_time", "notes"]
 
 
 def port_error_rows(device) -> list[list]:
@@ -91,7 +91,7 @@ def port_error_rows(device) -> list[list]:
 
 def log_rows(device) -> list[list]:
     watched = {i.name for i in device.interfaces if i.watch}
-    return [[display(e), shown_severity(e, watched), e.code, e.port, e.message, e.time] for e in device.log]
+    return [[display(e), shown_severity(e, watched), e.code, e.port, e.message, e.time, note(e)] for e in device.log]
 
 
 CHANGE_COLUMNS = ["level", "kind", "item", "change", "before", "after", "details"]
@@ -280,7 +280,7 @@ def to_html(topo: Topology) -> str:
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
         d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
-    del data["seen_before"]  # only used for comparing
+    del data["seen_before"], data["last_ips"]  # only used for comparing
     data["change_rows"] = change_sentences(topo)
     data["compared_with"] = local_time(topo.compared_with)
     data["health_columns"] = {title: columns for title, (_, columns, _) in HEALTH_TABLES.items()
@@ -596,7 +596,7 @@ const TABS = {
       p.duplex, p.vlan, p.neighbors, p.mac_count, p.ips])],
   "Port errors": d => [["Port", "Description", "Status", "Err-disabled", "Input errors", "CRC", "Output errors",
     "Input discards", "Output discards"], d.port_errors],
-  "Switch log": d => [["Time", "Severity", "Code", "Port", "Message", "Switch's own time"], d.log_rows],
+  "Switch log": d => [["Time", "Severity", "Code", "Port", "Message", "Switch's own time", "Notes"], d.log_rows],
   Neighbors: d => [["Local port", "Protocol", "Remote name", "Remote port", "Mgmt IP", "Chassis ID", "Platform", "Capabilities"],
     d.neighbors.map(n => [n.local_port, n.protocol, n.remote_name, n.remote_port, n.remote_mgmt_ip,
       {mono: n.remote_chassis_id}, n.remote_platform || (n.remote_description || "").split("\n")[0].slice(0, 60), n.capabilities.join(", ")])],

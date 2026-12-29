@@ -163,7 +163,7 @@ class CompareTest(unittest.TestCase):
 
     def test_older_split_temperature_rows_and_other_protocol(self):
         self.old.devices[0].environment = [Reading("Temperature", "", "OK"), Reading("Temperature", "58 °C", "GREEN")]
-        self.sw.environment = [Reading("Temperature", "58 °C", "OK, GREEN")]
+        self.sw.environment = [Reading("Temperature", "58 °C", "OK")]
         self.sw.collected_via, self.sw.sys_descr = "snmp", "Cisco IOS Software ..."
         self.sw.interfaces.append(Interface(99, "Vlan1"))
         self.sw.interfaces[0].duplex = "full"
@@ -180,6 +180,10 @@ class CompareTest(unittest.TestCase):
 
 
 class SavedTest(unittest.TestCase):
+    def setUp(self):
+        self.old = network()
+        self.new = later(self.old)
+
     def test_previous_scan_and_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -215,7 +219,7 @@ class SavedTest(unittest.TestCase):
             # A scan from an older version, without the summary of what earlier ones saw
             path = base / "2026-12-28_10-00-00" / "topology.json"
             data = json.loads(path.read_text(encoding="utf-8"))
-            del data["seen_before"], data["devices"][0]["addresses"]
+            del data["seen_before"], data["last_ips"], data["devices"][0]["addresses"]
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual([c[:7] for c in run(1, "1")], ["02 left"])
             run(2, "1")
@@ -225,6 +229,29 @@ class SavedTest(unittest.TestCase):
                 f"02 came back, On sw1 Gi0/2 (desk 2), last seen {local_time('2026-12-28T10:00:00+00:00')}",
                 "03 appeared for the first time, On sw1 Gi0/2 (desk 2)"])
             self.assertRegex(changes[0], r"last seen \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+    def test_last_known_ip_of_a_device_that_left(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for hours, macs in enumerate(([MacEntry("00:11:22:00:00:01", "Gi0/2", ip="192.168.68.63")],
+                                          [MacEntry("00:11:22:00:00:01", "Gi0/2")],
+                                          [MacEntry("00:11:22:00:00:02", "Gi0/3")])):
+                topo = later(network(), hours)
+                topo.devices[0].mac_table = macs
+                out = Path(tmp) / str(hours)
+                compare_with_previous(topo, out)
+                write_reports(topo, out)
+                if hours == 1:  # as saved by the version that remembered MACs but not IPs
+                    data = json.loads((out / "topology.json").read_text(encoding="utf-8"))
+                    del data["last_ips"]
+                    (out / "topology.json").write_text(json.dumps(data), encoding="utf-8")
+            self.assertIn("00:11:22:00:00:01 (last known IP 192.168.68.63) left", [f"{c.item} {c.change}" for c in topo.changes])
+
+    def test_worse_temperature_is_a_change(self):
+        rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 85 Degree Celsius\nTemperature State: YELLOW\n")
+        self.assertEqual(rows[0].status, "OK, YELLOW")
+        self.old.devices[0].environment, self.new.devices[0].environment = [Reading("Temperature", "58 °C", "OK")], rows
+        (change,) = compare(self.old, self.new)
+        self.assertEqual((change.before, change.after, change.level), ("OK", "OK, YELLOW", "warning"))
 
     def test_time_ranges(self):
         self.assertRegex(local_range("2026-06-24T12:08+00:00", "2026-06-24T12:39+00:00"),
@@ -269,11 +296,11 @@ class SavedTest(unittest.TestCase):
         self.assertEqual(parse_age("00:12:34"), (timedelta(minutes=12, seconds=34),) * 2)
         self.assertIsNone(parse_age("never"))
         rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 58 Degree Celsius\nTemperature State: GREEN\n")
-        self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK, GREEN")])
+        self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK")])
         rows = parse_environment("SYSTEM TEMPERATURE is OK\nFAN is OK\nSystem Temperature Value: 41 Degree Celsius\n"
                                  "System Temperature State: GREEN\nYellow Threshold : 66 Degree Celsius\n")
         self.assertEqual([(r.item, r.reading, r.status) for r in rows],
-                         [("System temperature", "41 °C, yellow at 66 °C", "OK, GREEN"), ("Fan", "", "OK")])
+                         [("System temperature", "41 °C, yellow at 66 °C", "OK"), ("Fan", "", "OK")])
 
 
 class SweepTest(unittest.TestCase):

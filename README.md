@@ -286,9 +286,9 @@ It also reads up to 1,000 of the newest messages from each switch's log. SSH giv
 text kept beside them. IOS writes UTC without a label unless `service timestamps log datetime localtime`
 is set, so unlabelled IOS times are read as UTC; the scan checks that one setting
 (`show running-config | include service timestamps`) and `show clock` to be sure. After a
-restart, a Cisco switch starts from a made-up date until it learns the time. Those messages are shown
-as "2026-12-24 21:05 or later (startup)", from when the switch started. Times that can't be pinned down
-are left as the switch wrote them.
+restart, a Cisco switch starts from a made-up date until it learns the time. Those messages get
+the time the switch started, and "startup, clock not set" under Notes. If a time can't be pinned down, the
+time column is blank and Notes says so; the switch's own text is still there.
 
 ## Hardware health
 

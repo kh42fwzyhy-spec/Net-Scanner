@@ -148,10 +148,11 @@ def _iso(when: datetime) -> str:
 
 
 def display(entry: LogEntry) -> str:
-    """The time in this computer's zone, or as the switch wrote it when that can't be worked out."""
-    if not entry.utc:
-        return entry.time
-    when = datetime.fromisoformat(entry.utc).astimezone()
+    """The time in this computer's zone, or "" when it can't be worked out; see ``note``."""
+    return datetime.fromisoformat(entry.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S") if entry.utc else ""
+
+
+def note(entry: LogEntry) -> str:
     if entry.at_startup:
-        return f"{when:%Y-%m-%d %H:%M} or later (startup)"
-    return when.isoformat(sep=" ", timespec="seconds")
+        return "startup, clock not set"  # the time is when the switch started; this was logged a little later
+    return "" if entry.utc else "time not known"

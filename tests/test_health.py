@@ -15,7 +15,7 @@ from pathlib import Path
 from switchscan.demo import demo_walker_factory
 from switchscan.health import MAX_LOG_ENTRIES, check_summary, describe, parse_interfaces, parse_log, port_errors
 from switchscan.hardware import hardware_warnings, parse_environment, parse_inventory, parse_poe, parse_uptime
-from switchscan.logtime import SwitchClock, display, mark_startup, parse_clock, resolve, unlabelled_is_local
+from switchscan.logtime import SwitchClock, display, mark_startup, note, parse_clock, resolve, unlabelled_is_local
 from switchscan.model import Device, Interface, Link, LogEntry, Node, Topology
 from switchscan.report import port_error_rows, write_reports
 from switchscan.scanner import UNLIMITED, ScanOptions, check_duplex, scan
@@ -120,7 +120,10 @@ class LogTimeTest(unittest.TestCase):
         self.assertEqual(shown(datetime(2027, 1, 3, tzinfo=timezone.utc), booted, times[2], times[5]),
                          ["startup", expected[5]])
         entry = LogEntry("*Jan  2 00:00:45", 5, "", "", utc="2026-12-24T21:05:00+00:00", at_startup=True)
-        self.assertRegex(display(entry), r"^2026-12-2\d \d\d:\d\d or later \(startup\)$")
+        self.assertRegex(display(entry), r"^2026-12-2\d \d\d:\d\d:\d\d$")
+        self.assertEqual(note(entry), "startup, clock not set")
+        unknown = LogEntry("3w2d", 5, "", "")
+        self.assertEqual((display(unknown), note(unknown)), ("", "time not known"))
 
     def test_clock(self):
         c = parse_clock("*07:01:10.5 EST Fri Jan 2 2026\n", NOW)
