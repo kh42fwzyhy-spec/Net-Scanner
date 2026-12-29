@@ -106,6 +106,19 @@ class OldSwitchCollectTest(unittest.TestCase):
         self.assertEqual(macs["00:11:22:33:44:55"], ("Gi0/2", 10, "10.1.10.25"))
         self.assertIn("show mac-address-table", self.device.raw_output)
 
+    def test_port_errors_and_switch_log(self):
+        ports = {i.name: i for i in self.device.interfaces}
+        bad = ports["Gi0/2"]
+        self.assertEqual((bad.in_errors, bad.crc_errors, bad.out_errors, bad.out_discards), (25, 20, 3, 0))
+        self.assertEqual((ports["Gi0/1"].in_errors, ports["Gi0/1"].out_discards), (0, 7))
+        self.assertEqual([i.name for i in ports.values() if i.err_disabled], ["Gi0/3"])
+        self.assertEqual([(e.time, e.severity, e.code, e.port) for e in self.device.log], [
+            ("Mar  1 00:01:02.123", 5, "SYS-5-CONFIG_I", ""),
+            ("Dec 28 09:15:01 UTC", 4, "PM-4-ERR_DISABLE", "Gi0/3"),
+            ("Dec 28 09:16:40.001", 3, "LINK-3-UPDOWN", "Gi0/2"),
+            ("3w2d", 3, "SYS-3-CPUHOG", "")])
+        self.assertFalse([e for e in self.device.errors if e.startswith(("show interfaces", "show logging"))])
+
     def test_notes_about_legacy_ssh_and_lldp(self):
         errors = " | ".join(self.device.errors)
         self.assertIn("older SHA-1 SSH algorithms (diffie-hellman-group1-sha1, ssh-rsa host key)", errors)

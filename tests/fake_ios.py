@@ -35,7 +35,7 @@ Configuration register is 0xF
 Port      Name               Status       Vlan       Duplex  Speed Type
 Gi0/1     uplink to core     connected    trunk        a-full a-1000 10/100/1000BaseTX
 Gi0/2     desk 12            connected    10           a-full  a-100 10/100/1000BaseTX
-Gi0/3                        notconnect   1              auto   auto 10/100/1000BaseTX
+Gi0/3                        err-disabled 1              auto   auto 10/100/1000BaseTX
 """,
     "show lldp neighbors detail": "% LLDP is not enabled\r\n",
     "show cdp neighbors detail": """-------------------------
@@ -75,6 +75,34 @@ VLAN Name                             Status    Ports
 ---- -------------------------------- --------- -------------------------------
 1    default                          active    Gi0/3
 10   users                            active    Gi0/2
+""",
+    "show interfaces": """Vlan10 is up, line protocol is up
+  Hardware is EtherSVI, address is 0011.2233.4401 (bia 0011.2233.4401)
+GigabitEthernet0/1 is up, line protocol is up (connected)
+  Hardware is Gigabit Ethernet, address is 0011.2233.4481 (bia 0011.2233.4481)
+  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 7
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 output errors, 0 collisions, 1 interface resets
+GigabitEthernet0/2 is up, line protocol is up (connected)
+  Description: 99 CRC here, % Invalid and not enabled
+  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 0
+     25 input errors, 20 CRC, 5 frame, 0 overrun, 0 ignored
+     3 output errors, 0 collisions, 1 interface resets
+GigabitEthernet0/3 is down, line protocol is down (err-disabled)
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 output errors, 0 collisions, 1 interface resets
+""",
+    "show logging": """Syslog logging: enabled (0 messages dropped, 0 messages rate-limited, 0 flushes, 0 overruns)
+    Console logging: level debugging, 30 messages logged
+    Buffer logging:  level debugging, 30 messages logged
+
+Log Buffer (4096 bytes):
+
+*Mar  1 00:01:02.123: %SYS-5-CONFIG_I: Configured from console by admin on vty0
+000124: Dec 28 09:15:01 UTC: %PM-4-ERR_DISABLE: bpduguard error detected on Gi0/3, putting Gi0/3 in err-disable state
+Dec 28 09:16:40.001: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down
+3w2d: %SYS-3-CPUHOG: Task ran too long, % Invalid not enabled
+-Traceback= 1A2B3C 4D5E6F
 """,
     "terminal width 511": "",
     "terminal length 0": "",

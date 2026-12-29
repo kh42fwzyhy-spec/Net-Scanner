@@ -91,7 +91,7 @@ class TopologyTest(unittest.TestCase):
             sw = out / "access-sw2"
             self.assertEqual({p.name for p in sw.iterdir()},
                              {"device.json", "ports.csv", "interfaces.csv", "neighbors.csv",
-                              "mac_table.csv", "arp.csv", "vlans.csv"})
+                              "mac_table.csv", "arp.csv", "vlans.csv", "port_errors.csv", "switch_log.csv"})
             dev = json.loads((sw / "device.json").read_text(encoding="utf-8"))
             self.assertEqual(dev["sys_name"], "access-sw2")
             self.assertIn("f8:75:a4:20:00:01", (sw / "mac_table.csv").read_text(encoding="utf-8"))

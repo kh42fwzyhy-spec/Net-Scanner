@@ -25,7 +25,7 @@ starts the same app without building anything.
    simulated network instead.
 2. **Map** shows the topology. Drag to pan, use the wheel to zoom, drag devices to rearrange them,
    click one for details, and double-click a scanned switch to see its ports.
-3. The other tabs list switches, ports, links, neighbors, MAC and ARP tables, VLANs, and anything that
+3. The other tabs list switches, ports, port errors, switch logs, links, neighbors, MAC and ARP tables, VLANs, and anything that
    went wrong. Click a heading to sort, type to filter, and press Ctrl+C to copy rows into Excel.
 4. Every scan is saved automatically under `Documents\switchscan` (you can change the folder).
    **Open HTML report** and **Open folder** go to the saved files, and **File > Open saved scan**
@@ -44,9 +44,11 @@ scan-output/
   HQ Campus/
     2026-11-24_14-30-05/
       topology.html  topology.json  topology.dot
-      links.csv  neighbors.csv  ports.csv  mac_table.csv  arp.csv  (endpoints.csv with --hosts)
+      links.csv  neighbors.csv  ports.csv  mac_table.csv  arp.csv
+      port_errors.csv  switch_logs.csv  scan.log  (endpoints.csv with --hosts)
       core-sw1/
         device.json  ports.csv  interfaces.csv  neighbors.csv  mac_table.csv  arp.csv  vlans.csv
+        port_errors.csv  switch_log.csv
         cli/          (SSH scans only: the raw output of each show command)
       access-sw1/
       access-sw2/
@@ -60,6 +62,9 @@ kept.
 | `topology.html` | Interactive diagram plus searchable tables (ports, neighbors, MACs, ARP, VLANs, links, and host computers with `--hosts`). Open it in any browser. It works offline. |
 | `topology.json` | Everything collected, for scripts and other tools |
 | `links.csv`, `neighbors.csv`, `ports.csv`, `mac_table.csv`, `arp.csv` | Tables for the whole topology that you can open in Excel |
+| `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first |
+| `switch_logs.csv` | The switches' own log messages, with the port each one is about |
+| `scan.log` | What the scan did and when, including warnings, failures and the ports with errors |
 | `endpoints.csv` | Which switch port each host computer is plugged into (only with `--hosts`) |
 | `topology.dot` | Graphviz diagram (`dot -Tsvg topology.dot -o topology.svg`) |
 | `<switch name>/` | One folder per switch found, holding only that switch's data |
@@ -189,6 +194,7 @@ Other useful options:
 - `-o DIR` sets the base output folder (default `scan-output`).
 - `-n NAME` names the topology up front, so it isn't asked for after the scan.
 - `--no-mac` skips the MAC table, which is faster on large switches.
+- `--no-logs` skips the switches' own log messages.
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
 - `--timeout` and `--retries` tune SNMP for slow links.
@@ -199,6 +205,22 @@ You can supply secrets through environment variables, so they don't end up in sh
 `SWITCHSCAN_COMMUNITY`, `SWITCHSCAN_AUTH_KEY`, `SWITCHSCAN_PRIV_KEY`, `SWITCHSCAN_SSH_PASSWORD`,
 `SWITCHSCAN_ENABLE_SECRET`.
 
+## Port errors and switch logs
+
+Every scan reads the error counters of each port and lists the ports with errors in the scan log, the
+report and `port_errors.csv`. The counters are totals since they were last cleared (usually the last
+reboot), so an old fault still shows; scan again later and compare to see whether a number is growing.
+CRC errors usually mean a bad cable, transceiver or duplex mismatch. Discards alone are normally
+congestion, so they are listed but not counted as errors.
+
+It also reads up to 1,000 of the newest messages from each switch's log. SSH gives the best result:
+
+- **SSH** reads the whole log buffer and also shows which ports are err-disabled. Some switches only
+  allow `show logging` in enable mode; if so the scan notes a warning, and supplying the enable secret
+  fixes it.
+- **SNMP** can read the log only on Cisco switches, which by default keep just the last message there
+  (`logging history size 500` on the switch keeps more). It can't tell that a port is err-disabled.
+
 ## What it reads
 
 **SNMP** (read-only; it never writes to the switch):
@@ -207,6 +229,8 @@ You can supply secrets through environment variables, so they don't end up in sh
 |---|---|
 | Name, model, uptime, location | SNMPv2-MIB `system` |
 | Interfaces, speed, status, descriptions | IF-MIB `ifTable` / `ifXTable` |
+| Port errors and discards | IF-MIB, EtherLike-MIB |
+| Log messages (Cisco) | CISCO-SYSLOG-MIB |
 | Neighbors (any vendor) | LLDP-MIB (IEEE 802.1AB) |
 | Neighbors (Cisco) | CISCO-CDP-MIB |
 | MAC table, VLANs, port VLAN | Q-BRIDGE-MIB, BRIDGE-MIB |
@@ -214,8 +238,8 @@ You can supply secrets through environment variables, so they don't end up in sh
 | IP ↔ MAC | IP-MIB ARP tables |
 
 **SSH**: `show version`, `show interfaces status`, `show lldp neighbors detail`,
-`show cdp neighbors detail`, `show mac address-table`, `show ip arp` and `show vlan`. The output is
-parsed with the ntc-templates TextFSM library.
+`show cdp neighbors detail`, `show mac address-table`, `show ip arp`, `show vlan`, `show interfaces`
+and `show logging`. The output is parsed with the ntc-templates TextFSM library, except the last two.
 
 ### Older Cisco switches (2960, 3560, 3560-CX, 3750 and similar)
 
@@ -273,6 +297,7 @@ python -m unittest discover -s tests -v
   `ssh-rsa`, plus IOS 12.x commands and no LLDP. It runs the full SSH collection against it.
 - `test_ssh_crawl`: crawling a mixed Cisco IOS / NX-OS / Arista network over SSH with one login,
   including skipped vendors, failed logins and crawl limits.
+- `test_health`: port error counters and log messages from IOS, NX-OS and EOS, and the saved files.
 - `test_gui`: the Windows app: form checks, background scans and stopping them, saved scans, the map
   layout, and the window itself (skipped without a display).
 - `test_cli`: the credential and topology-name prompts, using scripted answers.

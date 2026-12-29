@@ -18,6 +18,24 @@ class Interface:
     oper_status: str = ""
     mac: str = ""
     vlan: int | None = None
+    # Counters since they were last cleared (usually the last reboot); None = not reported
+    in_errors: int | None = None
+    crc_errors: int | None = None
+    out_errors: int | None = None
+    in_discards: int | None = None
+    out_discards: int | None = None
+    err_disabled: bool = False  # shut down by the switch itself after a fault (SSH scans only)
+
+
+@dataclass
+class LogEntry:
+    """One message from the switch's own log."""
+
+    time: str  # as the switch shows it
+    severity: int  # syslog: 0 emergency ... 7 debug
+    code: str  # e.g. "LINK-3-UPDOWN"
+    message: str
+    port: str = ""
 
 
 @dataclass
@@ -72,6 +90,7 @@ class Device:
     mac_table: list[MacEntry] = field(default_factory=list)
     arp: list[ArpEntry] = field(default_factory=list)
     vlans: list[Vlan] = field(default_factory=list)
+    log: list[LogEntry] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     # SSH only: CLI command -> raw output, saved to the switch's folder (not the topology JSON)
     raw_output: dict[str, str] = field(default_factory=dict, repr=False)
@@ -124,9 +143,12 @@ class Topology:
     scanned_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+    # What the scan did, line by line; saved as scan.log (not in the topology JSON)
+    scan_log: list[str] = field(default_factory=list, repr=False)
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        data.pop("scan_log")
         for d in data["devices"]:
             d.pop("raw_output", None)
         return data
@@ -139,7 +161,7 @@ class Topology:
             for d in data["devices"]:
                 d = dict(d)
                 for key, row_type in (("interfaces", Interface), ("neighbors", Neighbor),
-                                      ("mac_table", MacEntry), ("arp", ArpEntry), ("vlans", Vlan)):
+                                      ("mac_table", MacEntry), ("arp", ArpEntry), ("vlans", Vlan), ("log", LogEntry)):
                     d[key] = [row_type(**row) for row in d.get(key, [])]
                 devices.append(Device(**d))
             return cls(

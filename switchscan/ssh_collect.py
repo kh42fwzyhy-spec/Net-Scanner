@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import re
 
+from .health import link_log_to_ports, parse_counters, parse_log
 from .model import ArpEntry, Device, Interface, MacEntry, Neighbor, Vlan
-from .util import fmt_mac
+from .util import fmt_mac, norm_ifname
 
 # platform -> logical command -> CLI command. The CLI command must match an
-# ntc-templates template name for that platform.
+# ntc-templates template name for that platform, except those in OWN_PARSERS.
 COMMANDS: dict[str, dict[str, str]] = {
     "cisco_ios": {
         "version": "show version",
@@ -23,6 +24,8 @@ COMMANDS: dict[str, dict[str, str]] = {
         "mac": "show mac address-table",
         "arp": "show ip arp",
         "vlan": "show vlan",
+        "counters": "show interfaces",
+        "log": "show logging",
     },
     "cisco_nxos": {
         "version": "show version",
@@ -32,6 +35,8 @@ COMMANDS: dict[str, dict[str, str]] = {
         "mac": "show mac address-table",
         "arp": "show ip arp",
         "vlan": "show vlan",
+        "counters": "show interface",
+        "log": "show logging last 1000",
     },
     "arista_eos": {
         "version": "show version",
@@ -40,8 +45,11 @@ COMMANDS: dict[str, dict[str, str]] = {
         "mac": "show mac address-table",
         "arp": "show ip arp",
         "vlan": "show vlan",
+        "counters": "show interfaces",
+        "log": "show logging",
     },
 }
+OWN_PARSERS = {"counters": parse_counters, "log": parse_log}
 # netmiko device types that share another platform's templates
 PLATFORM_ALIASES = {"cisco_xe": "cisco_ios", "cisco_ios_telnet": "cisco_ios"}
 # Tried in order when a switch rejects the command (older IOS 12.x syntax). The
@@ -94,7 +102,7 @@ def _speed(text: str) -> int | None:
     return int(value * 1000) if m.group(2) == "g" else int(value)
 
 
-def build_device(host: str, parsed: dict[str, list[dict]]) -> Device:
+def build_device(host: str, parsed: dict) -> Device:
     """Build a Device from TextFSM-parsed command output (keys as in COMMANDS)."""
     d = Device(host=host, collected_via="ssh")
 
@@ -118,8 +126,13 @@ def build_device(host: str, parsed: dict[str, list[dict]]) -> Device:
                 admin_status="down" if status in ("disabled", "sfpabsent", "xcvrabsen") else "up",
                 oper_status="up" if status == "connected" else "down",
                 vlan=_int(_get(row, "vlan_id")),
+                # IOS "err-disabled", NX-OS "errDisable", EOS "errdisabled"
+                err_disabled=bool(re.search(r"err-?dis", status)),
+                **parsed.get("counters", {}).get(norm_ifname(_get(row, "port")), {}),
             )
         )
+    d.log = list(parsed.get("log", []))
+    link_log_to_ports(d)
 
     for proto in ("lldp", "cdp"):
         for row in parsed.get(proto, []):
@@ -175,6 +188,7 @@ def collect_ssh(
     enable_secret: str = "",
     collect_macs: bool = True,
     timeout: int = 20,
+    collect_logs: bool = True,
 ) -> Device:
     """Log in with netmiko, run the show commands and parse them.
 
@@ -201,7 +215,7 @@ def collect_ssh(
     if enable_secret:
         params["secret"] = enable_secret
 
-    parsed: dict[str, list[dict]] = {}
+    parsed: dict = {}
     raw_output: dict[str, str] = {}
     errors: list[str] = []
     with netmiko_class(device_type)(**params) as conn:
@@ -213,22 +227,28 @@ def collect_ssh(
             conn.enable()
         prompt_name = (conn.base_prompt or "").strip()
         for key, command in COMMANDS[platform].items():
-            if key == "mac" and not collect_macs:
+            if (key == "mac" and not collect_macs) or (key == "log" and not collect_logs):
                 continue
             for attempt in (command, *COMMAND_FALLBACKS.get(command, ())):
                 try:
-                    raw = conn.send_command(attempt, read_timeout=120 if key == "mac" else 60)
+                    raw = conn.send_command(attempt, read_timeout=120 if key in ("mac", "counters", "log") else 60)
                 except Exception as exc:  # one failing command shouldn't stop the scan
                     errors.append(f"{attempt}: {exc}")
                     break
                 raw_output[attempt] = raw
                 first = raw.strip().splitlines()[0] if raw.strip() else "no output"
-                if any(r in raw for r in REJECTED):
+                # Log messages and port descriptions can contain anything, so for those only
+                # the start of the output tells whether the command was refused.
+                reply = "\n".join(raw.strip().splitlines()[:3]) if key in OWN_PARSERS else raw
+                if any(r in reply for r in REJECTED):
                     if attempt == (command, *COMMAND_FALLBACKS.get(command, ()))[-1]:
                         errors.append(f"{attempt}: {first}")
                     continue  # try the older spelling, if there is one
-                if "not enabled" in raw.lower():  # e.g. "% LLDP is not enabled"
+                if "not enabled" in raw.lower() and key not in OWN_PARSERS:  # e.g. "% LLDP is not enabled"
                     errors.append(f"{attempt}: {first}")
+                    break
+                if key in OWN_PARSERS:
+                    parsed[key] = OWN_PARSERS[key](raw)
                     break
                 try:
                     # parse with the template for the canonical command; it covers the fallbacks

@@ -14,7 +14,7 @@ from .snmp import OidTuple, Rows, SnmpError, oid_tuple
 from .snmp_collect import LLDP_CAPS
 
 # snmprec type tags
-INT, OCTETS, OID, IPADDR, GAUGE, TICKS = 2, 4, 6, 64, 66, 67
+INT, OCTETS, OID, IPADDR, COUNTER, GAUGE, TICKS = 2, 4, 6, 64, 65, 66, 67
 
 
 def mac(text: str) -> bytes:
@@ -114,6 +114,20 @@ class SnmpData:
         self.set(oids.IP_NET_TO_MEDIA_PHYS, OCTETS, mac(mac_text), ifindex,
                  *ipaddress.IPv4Address(ip).packed)
 
+    def port_errors(self, ifindex: int, in_errors: int = 0, crc: int = 0, out_errors: int = 0,
+                    in_discards: int = 0, out_discards: int = 0) -> None:
+        for oid, value in ((oids.IF_IN_ERRORS, in_errors), (oids.DOT3_FCS_ERRORS, crc),
+                           (oids.IF_OUT_ERRORS, out_errors), (oids.IF_IN_DISCARDS, in_discards),
+                           (oids.IF_OUT_DISCARDS, out_discards)):
+            self.set(oid, COUNTER, value, ifindex)
+
+    def cisco_log(self, index: int, facility: str, severity: int, name: str, text: str, ticks: int) -> None:
+        self.set(oids.CLOG_FACILITY, OCTETS, facility.encode(), index)
+        self.set(oids.CLOG_SEVERITY, INT, severity + 1, index)
+        self.set(oids.CLOG_NAME, OCTETS, name.encode(), index)
+        self.set(oids.CLOG_TEXT, OCTETS, text.encode(), index)
+        self.set(oids.CLOG_TIMESTAMP, TICKS, ticks, index)
+
     # -- consumers --------------------------------------------------------
     def walk(self, oid: str) -> Rows:
         root = oid_tuple(oid)
@@ -202,6 +216,8 @@ def build_demo_network() -> dict[str, dict[int | None, SnmpData]]:
                          (5010, "10.0.10.32", "f8:75:a4:20:00:02"), (5020, "10.0.20.11", "00:11:22:33:44:55"),
                          (5020, "10.0.20.12", "00:11:22:33:44:66")):
         core.arp(ifidx, ip, m)
+    for i in range(1, 9):
+        core.port_errors(i, out_discards=37 if i == 2 else 0)
     net["10.0.99.1"] = {None: core}
 
     # ---- access-sw1: Aruba-style, LLDP port numbers differ from ifIndex -----
@@ -234,6 +250,8 @@ def build_demo_network() -> dict[str, dict[int | None, SnmpData]]:
     a1.q_mac(99, "b4:5d:50:00:00:01", 9)
     a1.q_mac(99, "00:1c:73:00:01:00", 49)
     a1.arp(149, "10.0.99.1", "00:1c:73:00:01:00")
+    for n in range(1, 13):
+        a1.port_errors(100 + n, *((1842, 1839) if n == 3 else ()))
     net["10.0.99.2"] = {None: a1}
 
     # ---- access-sw2: Cisco, CDP + LLDP, per-VLAN BRIDGE-MIB contexts --------
@@ -256,6 +274,12 @@ def build_demo_network() -> dict[str, dict[int | None, SnmpData]]:
     for n, vid in ((2, 10), (5, 10), (6, 10)):
         a2.set(oids.VM_VLAN, INT, vid, n)
     a2.arp(100, "10.0.99.1", "00:1c:73:00:01:00")
+    for n in range(1, 49):
+        a2.port_errors(n, *((96, 12, 4) if n == 5 else ()))
+    a2.cisco_log(1, "PM", 4, "ERR_DISABLE", "bpduguard error detected on Gi1/0/9, putting Gi1/0/9 in err-disable state",
+                 123_000_000)
+    a2.cisco_log(2, "LINK", 3, "UPDOWN", "Interface GigabitEthernet1/0/5, changed state to down", 123_400_000)
+    a2.cisco_log(3, "LINK", 3, "UPDOWN", "Interface GigabitEthernet1/0/5, changed state to up", 123_400_900)
     contexts: dict[int | None, SnmpData] = {None: a2}
     per_vlan = {
         1: [],

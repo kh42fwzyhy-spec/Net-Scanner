@@ -80,6 +80,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-devices", type=int, default=50,
                    help="never try more than this many switches in one scan (default: %(default)s)")
     p.add_argument("--no-mac", action="store_true", help="skip the MAC address table (faster on big switches)")
+    p.add_argument("--no-logs", action="store_true", help="skip the switches' own log messages")
     p.add_argument("--no-prompt", action="store_true",
                    help="never prompt; use command-line options, environment variables and defaults only")
 
@@ -294,7 +295,7 @@ def describe_crawl(depth: int, max_devices: int) -> str:
 
 def build_options(args: argparse.Namespace, prompter: Prompter | None = None) -> tuple[ScanOptions, str]:
     opts = ScanOptions(
-        max_devices=args.max_devices, collect_macs=not args.no_mac,
+        max_devices=args.max_devices, collect_macs=not args.no_mac, collect_logs=not args.no_logs,
         snmp_port=args.port, timeout=args.timeout, retries=args.retries,
         progress=lambda msg: print(msg, file=sys.stderr, flush=True),
     )

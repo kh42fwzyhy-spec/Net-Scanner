@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .classify import AP, HOST, INFRA, PHONE, classify
 from .model import Node, Topology
-from .report import port_summary, run_folder, write_reports, write_switch_folders
+from .report import log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import SnmpCredentials
 
@@ -58,6 +58,7 @@ class FormSettings:
     crawl: bool = True
     include_hosts: bool = False
     collect_macs: bool = True
+    collect_logs: bool = True
     max_devices: str = "50"
     snmp_port: str = "161"
     ssh_port: str = "22"
@@ -136,7 +137,7 @@ def build_options(s: FormSettings, secrets: Secrets) -> ScanOptions:
     opts = ScanOptions(
         depth=UNLIMITED if s.crawl else 0,
         max_devices=_number(s.max_devices, "Maximum switches", int, 1, 5000),
-        collect_macs=s.collect_macs, include_hosts=s.include_hosts,
+        collect_macs=s.collect_macs, collect_logs=s.collect_logs, include_hosts=s.include_hosts,
     )
     if s.method == "ssh":
         if not s.ssh_user.strip():
@@ -263,6 +264,9 @@ def load_topology(path: Path) -> Topology:
 TABLES: dict[str, list[str]] = {
     "Switches": ["Switch", "Address", "Ports up", "Ports", "Neighbors", "MACs", "VLANs", "Location", "Description"],
     "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "VLAN", "Neighbor", "MACs", "IPs"],
+    "Port errors": ["Switch", "Port", "Description", "Status", "Err-disabled", "Input errors", "CRC",
+                    "Output errors", "Input discards", "Output discards"],
+    "Switch logs": ["Switch", "Time", "Severity", "Code", "Port", "Message"],
     "Links": ["Device A", "Port A", "Device B", "Port B", "Seen by"],
     "Neighbors": ["Switch", "Port", "Protocol", "Neighbor", "Neighbor port", "Address", "Platform", "Capabilities"],
     "MAC table": ["Switch", "Port", "VLAN", "MAC", "IP", "Status"],
@@ -286,6 +290,10 @@ def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
     elif table == "Ports":
         rows = [(d.id, p["port"], p["description"], p["admin"], p["oper"], p["speed_mbps"], p["vlan"],
                  p["neighbors"], p["mac_count"], p["ips"]) for d in devs for p in port_summary(d)]
+    elif table == "Port errors":
+        rows = [(d.id, *r) for d in devs for r in port_error_rows(d)]
+    elif table == "Switch logs":
+        rows = [(d.id, *r) for d in devs for r in log_rows(d)]
     elif table == "Links":
         rows = [(l.a, l.a_port, l.b, l.b_port, " + ".join(l.protocols)) for l in topo.links]
     elif table == "Neighbors":

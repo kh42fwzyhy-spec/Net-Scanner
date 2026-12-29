@@ -9,16 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Callable
 
 from .classify import INFRA, classify_neighbor
+from .health import describe, has_errors, port_errors
 from .model import Device, Neighbor, Topology
 from .snmp import SnmpCredentials, SnmpWalker, Walker
 from .snmp_collect import SnmpCollector
 from .topology import build_topology
 from .util import norm_hostname
 
+MAX_PORTS_SHOWN = 20  # ports with errors listed per switch while scanning; the reports have them all
 UNLIMITED = -1  # ScanOptions.depth: crawl until no new switches are found
 
 # Vendors seen in CDP/LLDP that the SSH collector has no commands for.
@@ -43,6 +46,7 @@ class ScanOptions:
     max_devices: int = 50
     concurrency: int = 8
     collect_macs: bool = True
+    collect_logs: bool = True  # read the switches' own log messages
     include_hosts: bool = False  # add servers/PCs (LLDP hosts and MAC/ARP endpoints) to the topology
     # Lets demo mode and tests swap in a fake SNMP walker / SSH collector.
     walker_factory: Callable[[str], Walker] | None = None
@@ -99,19 +103,29 @@ async def _scan_one(host: str, opts: ScanOptions, device_type: str = "") -> Devi
         return await asyncio.to_thread(
             collect_ssh, host, device_type, opts.ssh_user, opts.ssh_password,
             opts.ssh_port, opts.enable_secret, opts.collect_macs,
+            collect_logs=opts.collect_logs,
         )
     if opts.walker_factory:
         walker = opts.walker_factory(host)
-        return await SnmpCollector(walker, host, opts.collect_macs).collect()
+        return await SnmpCollector(walker, host, opts.collect_macs, opts.collect_logs).collect()
     walker = SnmpWalker(host, opts.snmp or SnmpCredentials(), opts.snmp_port, opts.timeout, opts.retries)
     try:
         await walker.open()
-        return await SnmpCollector(walker, host, opts.collect_macs).collect()
+        return await SnmpCollector(walker, host, opts.collect_macs, opts.collect_logs).collect()
     finally:
         walker.close()
 
 
 async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
+    log: list[str] = []
+    show = opts.progress
+
+    def progress(msg: str) -> None:
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log.extend(f"{stamp}  {line}" for line in msg.splitlines() if line.strip())
+        show(msg)
+
+    opts = replace(opts, progress=progress)
     devices: list[Device] = []
     failures: list[dict] = []
     attempted: set[str] = set()
@@ -159,8 +173,15 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
             devices.append(result)
             opts.progress(
                 f"  {host}: {result.sys_name or '?'} - {len(result.interfaces)} interfaces, "
-                f"{len(result.neighbors)} neighbors, {len(result.mac_table)} MACs"
+                f"{len(result.neighbors)} neighbors, {len(result.mac_table)} MACs, {len(result.log)} log messages"
             )
+            for warning in result.errors:
+                opts.progress(f"    warning: {warning}")
+            faulty = [i for i in port_errors(result) if has_errors(i)]
+            for i in faulty[:MAX_PORTS_SHOWN]:
+                opts.progress(f"    port error: {i.name}: {describe(i)}")
+            if len(faulty) > MAX_PORTS_SHOWN:
+                opts.progress(f"    ... and {len(faulty) - MAX_PORTS_SHOWN} more ports with errors")
             if level >= max_level:
                 continue
             own_type = frontier[host] or opts.ssh_device_type
@@ -183,4 +204,8 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
                 next_frontier[ip] = device_type
         frontier = next_frontier
 
-    return build_topology(devices, failures, include_hosts=opts.include_hosts)
+    topo = build_topology(devices, failures, include_hosts=opts.include_hosts)
+    opts.progress(f"\nfinished: {len(devices)} switch(es) scanned, {len(failures)} failed or skipped, "
+                  f"{sum(has_errors(i) for d in devices for i in d.interfaces)} port(s) with errors")
+    topo.scan_log = log
+    return topo

@@ -10,6 +10,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
+from .health import port_errors, severity_name
 from .model import Topology
 from .util import norm_hostname, norm_ifname
 
@@ -19,6 +20,10 @@ FORMATS = ("json", "csv", "dot", "html")
 def write_reports(topo: Topology, out_dir: Path, formats=FORMATS) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
+    if topo.scan_log:
+        p = out_dir / "scan.log"
+        p.write_text("\n".join(topo.scan_log) + "\n", encoding="utf-8")
+        written.append(p)
     if "json" in formats:
         p = out_dir / "topology.json"
         p.write_text(json.dumps(topo.to_dict(), indent=2), encoding="utf-8")
@@ -68,6 +73,20 @@ def port_summary(device) -> list[dict]:
     return rows
 
 
+PORT_ERROR_COLUMNS = ["port", "description", "oper", "err_disabled", "in_errors", "crc_errors", "out_errors",
+                      "in_discards", "out_discards"]
+LOG_COLUMNS = ["time", "severity", "code", "port", "message"]
+
+
+def port_error_rows(device) -> list[list]:
+    return [[i.name, i.alias, i.oper_status, "yes" if i.err_disabled else "", i.in_errors, i.crc_errors,
+             i.out_errors, i.in_discards, i.out_discards] for i in port_errors(device)]
+
+
+def log_rows(device) -> list[list]:
+    return [[e.time, severity_name(e.severity), e.code, e.port, e.message] for e in device.log]
+
+
 def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
     endpoints = [
         _write_csv(out_dir / "endpoints.csv", ["mac", "ip", "vlan", "switch", "port", "edge_port", "behind"],
@@ -91,6 +110,10 @@ def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
                    ["device", "port", "description", "type", "admin", "oper", "speed_mbps", "vlan",
                     "neighbors", "mac_count", "ips"],
                    ([d.id, *r.values()] for d in topo.devices for r in port_summary(d))),
+        _write_csv(out_dir / "port_errors.csv", ["device", *PORT_ERROR_COLUMNS],
+                   ([d.id, *r] for d in topo.devices for r in port_error_rows(d))),
+        _write_csv(out_dir / "switch_logs.csv", ["device", *LOG_COLUMNS],
+                   ([d.id, *r] for d in topo.devices for r in log_rows(d))),
     ]
 
 
@@ -162,6 +185,8 @@ def write_switch_folders(topo: Topology, out_dir: Path) -> list[Path]:
             _write_csv(sw / "arp.csv", ["ip", "mac", "interface"],
                        ([a.ip, a.mac, a.interface] for a in d.arp)),
             _write_csv(sw / "vlans.csv", ["vlan", "name"], ([v.id, v.name] for v in d.vlans)),
+            _write_csv(sw / "port_errors.csv", PORT_ERROR_COLUMNS, port_error_rows(d)),
+            _write_csv(sw / "switch_log.csv", LOG_COLUMNS, log_rows(d)),
         ]
         if d.raw_output:  # SSH: keep the switch's own command output too
             cli = sw / "cli"
@@ -195,6 +220,8 @@ def to_html(topo: Topology) -> str:
     data = topo.to_dict()
     for d, dev in zip(data["devices"], topo.devices):
         d["ports"] = port_summary(dev)
+        d["port_errors"] = port_error_rows(dev)
+        d["log_rows"] = log_rows(dev)
     payload = json.dumps(data).replace("</", "<\\/")
     return _HTML.replace("/*__DATA__*/null", payload)
 
@@ -502,6 +529,9 @@ const TABS = {
       {html: `<span class="${p.oper === "up" ? "up" : "down"}">${esc(p.admin === "down" ? "disabled" : p.oper)}</span>`, v: p.oper},
       p.speed_mbps ? (p.speed_mbps >= 1000 ? p.speed_mbps / 1000 + "G" : p.speed_mbps + "M") : "",
       p.vlan, p.neighbors, p.mac_count, p.ips])],
+  "Port errors": d => [["Port", "Description", "Status", "Err-disabled", "Input errors", "CRC", "Output errors",
+    "Input discards", "Output discards"], d.port_errors],
+  "Switch log": d => [["Time", "Severity", "Code", "Port", "Message"], d.log_rows],
   Neighbors: d => [["Local port", "Protocol", "Remote name", "Remote port", "Mgmt IP", "Chassis ID", "Platform", "Capabilities"],
     d.neighbors.map(n => [n.local_port, n.protocol, n.remote_name, n.remote_port, n.remote_mgmt_ip,
       {mono: n.remote_chassis_id}, n.remote_platform || (n.remote_description || "").split("\n")[0].slice(0, 60), n.capabilities.join(", ")])],

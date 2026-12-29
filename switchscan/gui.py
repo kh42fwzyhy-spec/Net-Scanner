@@ -33,6 +33,7 @@ from .gui_core import (
     sort_key,
     table_rows,
 )
+from .health import has_errors
 from .model import Topology
 
 AUTH_CHOICES = [("sha", "SHA-1"), ("sha224", "SHA-224"), ("sha256", "SHA-256"), ("sha384", "SHA-384"),
@@ -128,7 +129,7 @@ class Table(ttk.Frame):
         font = nametofont("TkDefaultFont")
         for i, name in enumerate(self.columns):
             longest = max([name + "  ▲", *(r[i] for r in rows[:300])], key=len)
-            width = min(self._px(360), font.measure(longest) + self._px(18))
+            width = min(self._px(700 if name == "Message" else 360), font.measure(longest) + self._px(18))
             self.tree.column(i, width=max(self._px(60), width), stretch=False)
         self.refresh()
 
@@ -499,9 +500,11 @@ class App:
         self.crawl = tk.BooleanVar(value=s.crawl)
         self.include_hosts = tk.BooleanVar(value=s.include_hosts)
         self.collect_macs = tk.BooleanVar(value=s.collect_macs)
+        self.collect_logs = tk.BooleanVar(value=s.collect_logs)
         for text, var in (("Find and scan connected switches", self.crawl),
                           ("Show end devices (PCs, phones, …)", self.include_hosts),
-                          ("Read MAC address tables", self.collect_macs)):
+                          ("Read MAC address tables", self.collect_macs),
+                          ("Read switch logs", self.collect_logs)):
             ttk.Checkbutton(options, text=text, variable=var).grid(sticky="w", pady=px(1))
         self.name = self._entry(options, "Scan name (blank = switch name)")
         ttk.Label(options, text="Save scans in").grid(sticky="w", pady=(px(4), 0))
@@ -574,7 +577,7 @@ class App:
         scroll.pack(side="right", fill="y")
         self.log.pack(fill="both", expand=True)
         self.log_frame = log_frame
-        self.tabs.add(log_frame, text="Log")
+        self.tabs.add(log_frame, text="Scan log")
         self.tabs.bind("<<NotebookTabChanged>>", lambda _e: self._fill_current_table())
 
     # --- form -------------------------------------------------------------
@@ -604,6 +607,7 @@ class App:
             snmp_user=self.snmp_user.get(), auth_proto=self.auth_proto.key, priv_proto=self.priv_proto.key,
             ssh_device_type=self.ssh_type.key, ssh_user=self.ssh_user.get(),
             crawl=self.crawl.get(), include_hosts=self.include_hosts.get(), collect_macs=self.collect_macs.get(),
+            collect_logs=self.collect_logs.get(),
             max_devices=self.max_devices.get(), snmp_port=self.snmp_port.get(), ssh_port=self.ssh_port.get(),
             timeout=self.timeout.get(), retries=self.retries.get(), out_dir=self.out_dir_var.get().strip())
         secrets = Secrets(community=self.community.get(), auth_key=self.auth_key.get(),
@@ -713,11 +717,13 @@ class App:
         self.topo, self.out_dir = topo, out_dir
         if topo and not summary:
             problems = len(table_rows(topo, "Problems"))
+            faulty = sum(has_errors(i) for d in topo.devices for i in d.interfaces)
             counts = [(len(topo.devices), "switch scanned", "switches scanned"),
                       (len(topo.nodes), "device on the map", "devices on the map"),
-                      (len(topo.links), "link", "links"), (problems, "problem", "problems")]
+                      (len(topo.links), "link", "links"), (faulty, "port with errors", "ports with errors"),
+                      (problems, "problem", "problems")]
             summary = "   ·   ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts
-                                     if n or one != "problem")
+                                     if n or one not in ("problem", "port with errors"))
         self.summary.configure(text=summary)
         self.map.set_topology(topo if topo and topo.nodes else None)
         self._stale = set(self.tables)
@@ -760,7 +766,11 @@ class App:
             messagebox.showerror("Could not open the scan", f"{path}\n\n{exc}")
             return
         self.tabs.select(self.map)
-        self._set_log(f"opened {path}\nscanned at {topo.scanned_at}\n")
+        try:
+            log = (path.parent / "scan.log").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            log = ""  # saved by an older version, or moved on its own
+        self._set_log(f"opened {path}\nscanned at {topo.scanned_at}\n\n{log}")
         self.status.configure(text=f"Opened {path}")
 
     def _open(self, path: Path) -> None:
