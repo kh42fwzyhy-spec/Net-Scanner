@@ -34,8 +34,8 @@ Configuration register is 0xF
     "show interfaces status": """
 Port      Name               Status       Vlan       Duplex  Speed Type
 Gi0/1     uplink to core     connected    trunk        a-full a-1000 10/100/1000BaseTX
-Gi0/2     desk 12            connected    10           a-full  a-100 10/100/1000BaseTX
-Gi0/3                        notconnect   1              auto   auto 10/100/1000BaseTX
+Gi0/2     Uplink to TP-Link  connected    10           a-half  a-100 10/100/1000BaseTX
+Gi0/3                        err-disabled 1              auto   auto 10/100/1000BaseTX
 """,
     "show lldp neighbors detail": "% LLDP is not enabled\r\n",
     "show cdp neighbors detail": """-------------------------
@@ -75,6 +75,86 @@ VLAN Name                             Status    Ports
 ---- -------------------------------- --------- -------------------------------
 1    default                          active    Gi0/3
 10   users                            active    Gi0/2
+""",
+    "show interfaces": """Vlan10 is up, line protocol is up
+  Hardware is EtherSVI, address is 0011.2233.4401 (bia 0011.2233.4401)
+  Internet address is 192.168.68.51/22
+GigabitEthernet0/1 is up, line protocol is up (connected)
+  Hardware is Gigabit Ethernet, address is 0011.2233.4481 (bia 0011.2233.4481)
+  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 7
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 output errors, 0 collisions, 1 interface resets
+GigabitEthernet0/2 is up, line protocol is up (connected)
+  Hardware is Gigabit Ethernet, address is 0011.2233.4482 (bia 0011.2233.4482)
+  Description: Uplink to TP-Link port 7, 99 CRC here, % Invalid and not enabled
+  Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 0
+     25 input errors, 20 CRC, 5 frame, 0 overrun, 0 ignored
+     3 output errors, 0 collisions, 1 interface resets
+GigabitEthernet0/3 is down, line protocol is down (err-disabled)
+     0 input errors, 0 CRC, 0 frame, 0 overrun, 0 ignored
+     0 output errors, 0 collisions, 1 interface resets
+""",
+    "show logging": """Syslog logging: enabled (0 messages dropped, 0 messages rate-limited, 0 flushes, 0 overruns)
+    Console logging: level debugging, 30 messages logged
+    Buffer logging:  level debugging, 30 messages logged
+
+Log Buffer (4096 bytes):
+
+*Mar  1 00:01:02.123: %SYS-5-CONFIG_I: Configured from console by admin on vty0
+000124: Dec 28 09:15:01 UTC: %PM-4-ERR_DISABLE: bpduguard error detected on Gi0/3, putting Gi0/3 in err-disable state
+Dec 28 09:16:40.001: %LINK-3-UPDOWN: Interface GigabitEthernet0/2, changed state to down
+3w2d: %SYS-3-CPUHOG: Task ran too long, % Invalid not enabled
+-Traceback= 1A2B3C 4D5E6F
+""",
+    "show clock": "*04:20:00.123 EST Mon Dec 28 2026\n",
+    "show running-config | include service timestamps":
+        "service timestamps debug datetime msec\nservice timestamps log datetime msec localtime show-timezone\n",
+    "show env all": """SWITCH: 1
+FAN is OK
+TEMPERATURE is OK
+Temperature Value: 47 Degree Celsius
+Temperature State: GREEN
+Yellow Threshold : 80 Degree Celsius
+Red Threshold    : 90 Degree Celsius
+SW  PID                 Serial#     Status           Sys Pwr  PoE Pwr  Watts
+--  ------------------  ----------  ---------------  -------  -------  -----
+ 1  Built-in                                         Good
+RPS is NOT PRESENT
+""",
+    "show power inline": """Available:240.0(w)  Used:21.4(w)  Remaining:218.6(w)
+
+Interface Admin  Oper       Power   Device              Class Max
+                            (Watts)
+--------- ------ ---------- ------- ------------------- ----- ----
+Gi0/1     auto   off        0.0     n/a                 n/a   30.0
+Gi0/2     auto   on         15.4    Ieee PD             3     30.0
+Gi0/3     auto   faulty     0.0     n/a                 n/a   30.0
+""",
+    "show spanning-tree detail": """
+ VLAN0001 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 32768, sysid 1, address 0011.2233.4400
+  Configured hello time 2, max age 20, forward delay 15, transmit hold-count 6
+  Current root has priority 24577, address 00aa.bbcc.0001
+  Root port is 1 (GigabitEthernet0/1), cost of root path is 4
+  Topology change flag not set, detected flag not set
+  Number of topology changes 12 last change occurred 3d23h ago
+          from GigabitEthernet0/1
+  Times:  hold 1, topology change 35, notification 2
+
+ Port 1 (GigabitEthernet0/1) of VLAN0001 is root forwarding
+   Port path cost 4, Port priority 128, Port Identifier 128.1.
+ Port 2 (GigabitEthernet0/2) of VLAN0001 is alternate blocking
+
+ VLAN0010 is executing the rstp compatible Spanning Tree protocol
+  We are the root of the spanning tree
+  Number of topology changes 0 last change occurred 3d23h ago
+ Port 3 (GigabitEthernet0/3) of VLAN0010 is broken  (Root Inconsistent)
+""",
+    "show inventory": """NAME: "1", DESCR: "WS-C3560CX-12PC-S"
+PID: WS-C3560CX-12PC-S , VID: V02  , SN: FOC2222Y0AB
+
+NAME: "GigabitEthernet0/15", DESCR: "1000BaseSX SFP"
+PID: Unspecified       , VID:      , SN: ABC1234
 """,
     "terminal width 511": "",
     "terminal length 0": "",

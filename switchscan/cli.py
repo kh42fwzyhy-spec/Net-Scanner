@@ -11,9 +11,11 @@ import webbrowser
 from pathlib import Path
 from typing import Callable
 
+from .compare import compare_with_previous, summary_lines
 from .report import FORMATS, run_folder, switch_folder_names, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import AUTH_PROTOCOLS, PRIV_PROTOCOLS, SnmpCredentials
+from .sweep import AUTO, parse_subnets
 
 SSH_DEVICE_TYPES = [
     ("cisco_ios", "Cisco IOS (including older Catalyst 2960, 3560, 3560-CX, 3750)"),
@@ -80,6 +82,15 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-devices", type=int, default=50,
                    help="never try more than this many switches in one scan (default: %(default)s)")
     p.add_argument("--no-mac", action="store_true", help="skip the MAC address table (faster on big switches)")
+    p.add_argument("--no-logs", action="store_true", help="skip the switches' own log messages")
+    p.add_argument("--no-health", action="store_true",
+                   help="skip temperature, PoE, spanning tree and inventory (read over SSH)")
+    p.add_argument("--find-ips", nargs="?", const=AUTO, default="", metavar="SUBNETS",
+                   help="find the IPs of devices the switches only know by MAC, by sending one packet to every "
+                        "address in SUBNETS (such as 192.168.1.0/24,192.168.2.0/24; default: this computer's subnet)")
+    p.add_argument("--must-be-up", default="", metavar="PORTS",
+                   help="ports that should always be up, by number, name or description, such as "
+                        "\"4,Gi0/12,NAS,core-sw1:Gi1/0/48\"; warn when they are down (uplinks are included anyway)")
     p.add_argument("--no-prompt", action="store_true",
                    help="never prompt; use command-line options, environment variables and defaults only")
 
@@ -103,6 +114,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     h.add_argument("--ssh-port", type=int, default=22)
     h.add_argument("--enable", action="store_true", help="enter enable mode (prompts for the enable secret)")
     args = p.parse_args(argv)
+    if args.find_ips and args.find_ips != AUTO:
+        try:
+            parse_subnets(args.find_ips)
+        except ValueError as exc:
+            p.error(f"--find-ips: {exc}")
     if not args.demo and not args.hosts:
         p.error("give at least one host to scan, or use --demo")
     return args
@@ -294,13 +310,15 @@ def describe_crawl(depth: int, max_devices: int) -> str:
 
 def build_options(args: argparse.Namespace, prompter: Prompter | None = None) -> tuple[ScanOptions, str]:
     opts = ScanOptions(
-        max_devices=args.max_devices, collect_macs=not args.no_mac,
+        max_devices=args.max_devices, collect_macs=not args.no_mac, collect_logs=not args.no_logs,
+        collect_health=not args.no_health, sweep=args.find_ips, watch_ports=args.must_be_up,
         snmp_port=args.port, timeout=args.timeout, retries=args.retries,
         progress=lambda msg: print(msg, file=sys.stderr, flush=True),
     )
     if args.demo:
         from .demo import demo_walker_factory
 
+        opts.sweep = ""
         opts.walker_factory = demo_walker_factory()
         opts.depth = UNLIMITED if args.depth is None and not args.no_crawl else max(0, args.depth or 0)
         opts.include_hosts = args.include_hosts
@@ -352,6 +370,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"unknown format(s): {', '.join(sorted(bad))}")
     name = topology_name(args, topo, name_prompter)
     out_dir = run_folder(Path(args.out), name)
+    compare_with_previous(topo, out_dir)
     written = write_reports(topo, out_dir, formats) + write_switch_folders(topo, out_dir)
 
     hosts_found = sum(1 for n in topo.nodes if n.kind == "host")
@@ -369,6 +388,10 @@ def main(argv=None) -> int:
     for d in topo.devices:
         for e in d.errors:
             print(f"  warning ({d.id}): {e}")
+        for n in d.notices:
+            print(f"  note ({d.id}): {n}")
+    if topo.compared_with:
+        print("\n" + "\n".join(summary_lines(topo)))
     print(f"\nsaved '{name}' to {out_dir}")
     for path in written:
         if path.parent == out_dir:

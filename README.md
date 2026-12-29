@@ -4,17 +4,63 @@ Scans network switches and pulls their topology: LLDP/CDP neighbors, interfaces,
 MAC address tables and ARP. It can follow neighbors from switch to switch, and it works out
 which access port each device (MAC/IP) is plugged into.
 
-When a scan finishes, it asks for a name for the topology (press Enter to use the first switch's
-name) and saves the run in its own dated folder:
+It comes as a **Windows app** and as a [command-line tool](#command-line). Both do the same scans and
+save the same files.
+
+## Windows app
+
+`switchscan.exe` is a single file that needs no installation and no Python. To get it, either:
+
+- **Download it.** In the GitHub repository, open **Actions > Windows app**, pick the latest successful
+  run and download `switchscan-windows` under **Artifacts**. Unzip it and run `switchscan.exe`.
+- **Build it** on a Windows PC with Python 3.10+:
+  `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1`, which creates
+  `dist\switchscan.exe`.
+
+The app isn't code-signed, so Windows may object to it:
+
+- **SmartScreen** ("Windows protected your PC"): choose **More info > Run anyway**.
+- **Smart App Control** (Windows 11) blocks it with no way to allow a single app. Run it through Python
+  instead, which leaves the protection on. Install Python 3.10+ from python.org, download this
+  repository, and in the folder that contains `pyproject.toml` run:
+
+  ```powershell
+  py -m pip install .
+  py -m switchscan.gui
+  ```
+
+  After that, only the second command is needed. To update, download the code again and repeat both.
+
+1. Enter a switch address, choose how to log in, and press **Scan**. **Try the demo** scans a built-in
+   simulated network instead.
+2. **Map** shows the topology. Drag to pan, use the wheel to zoom, drag devices to rearrange them,
+   click one for details, and double-click a scanned switch to see its ports.
+3. **Changes** shows what is different from the last scan. **File > Compare with another scan** picks a
+   different one to compare with. The other tabs list switches, ports, health (port errors, temperature, PoE, spanning tree, inventory), switch logs, links, neighbors, MAC and ARP tables, VLANs, and anything that
+   went wrong. Click a heading to sort, type to filter, and press Ctrl+C to copy rows into Excel.
+4. Every scan is saved automatically under `Documents\switchscan` (you can change the folder).
+   **Open HTML report** and **Open folder** go to the saved files, and **File > Open saved scan**
+   reopens an earlier `topology.json`.
+
+The app remembers your settings in `%APPDATA%\switchscan\settings.json`, but never passwords,
+passphrases or community strings; you enter those each time.
+
+## Output
+
+When a scan finishes, the command line asks for a name for the topology (press Enter to use the first
+switch's name; the app has a field for it) and saves the run in its own dated folder:
 
 ```text
 scan-output/
   HQ Campus/
     2026-11-24_14-30-05/
       topology.html  topology.json  topology.dot
-      links.csv  neighbors.csv  ports.csv  mac_table.csv  arp.csv  (endpoints.csv with --hosts)
+      links.csv  neighbors.csv  ports.csv  mac_table.csv  arp.csv
+      port_errors.csv  switch_logs.csv  scan.log  (endpoints.csv with --hosts)
       core-sw1/
         device.json  ports.csv  interfaces.csv  neighbors.csv  mac_table.csv  arp.csv  vlans.csv
+        port_errors.csv  switch_log.csv
+        environment.csv  poe.csv  spanning_tree.csv  inventory.csv  (Cisco over SSH)
         cli/          (SSH scans only: the raw output of each show command)
       access-sw1/
       access-sw2/
@@ -28,6 +74,11 @@ kept.
 | `topology.html` | Interactive diagram plus searchable tables (ports, neighbors, MACs, ARP, VLANs, links, and host computers with `--hosts`). Open it in any browser. It works offline. |
 | `topology.json` | Everything collected, for scripts and other tools |
 | `links.csv`, `neighbors.csv`, `ports.csv`, `mac_table.csv`, `arp.csv` | Tables for the whole topology that you can open in Excel |
+| `changes.csv` | What changed since the last scan with the same name: see [What changed](#what-changed) |
+| `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first. A switch with none gets one row saying how many ports were checked |
+| `switch_logs.csv` | The switches' own log messages, with the port each one is about |
+| `environment.csv`, `poe.csv`, `spanning_tree.csv`, `inventory.csv` | Hardware health: see [below](#hardware-health) (Cisco over SSH) |
+| `scan.log` | What the scan did and when, including warnings, failures and the ports with errors |
 | `endpoints.csv` | Which switch port each host computer is plugged into (only with `--hosts`) |
 | `topology.dot` | Graphviz diagram (`dot -Tsvg topology.dot -o topology.svg`) |
 | `<switch name>/` | One folder per switch found, holding only that switch's data |
@@ -44,7 +95,7 @@ python -m pip install --user pysnmp netmiko
 Run everything below from the `switch-topology` folder (or install it with
 `python -m pip install --user -e .` to get a `switchscan` command).
 
-## Usage
+## Command line
 
 Try it without a switch. This scans a built-in simulated 3-switch network:
 
@@ -157,6 +208,11 @@ Other useful options:
 - `-o DIR` sets the base output folder (default `scan-output`).
 - `-n NAME` names the topology up front, so it isn't asked for after the scan.
 - `--no-mac` skips the MAC table, which is faster on large switches.
+- `--no-logs` skips the switches' own log messages.
+- `--no-health` skips temperature, PoE, spanning tree and inventory.
+- `--find-ips` finds the IPs of devices the switches only know by MAC address. See
+  [Finding IP addresses](#finding-ip-addresses).
+- `--must-be-up 4,12` warns when those ports are down. See [What changed](#what-changed).
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
 - `--timeout` and `--retries` tune SNMP for slow links.
@@ -167,6 +223,84 @@ You can supply secrets through environment variables, so they don't end up in sh
 `SWITCHSCAN_COMMUNITY`, `SWITCHSCAN_AUTH_KEY`, `SWITCHSCAN_PRIV_KEY`, `SWITCHSCAN_SSH_PASSWORD`,
 `SWITCHSCAN_ENABLE_SECRET`.
 
+## What changed
+
+Each scan is compared with the previous one saved under the same name: switches found, lost or
+restarted; ports that went up or down or changed speed, duplex, VLAN or description; growing error
+counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and devices that
+appeared, came back, left or moved to another port. "Came back" means an earlier scan with the same name
+saw the device, and says when. Phones and tablets often use made-up MAC addresses that they
+change now and then; those are marked "randomised address".
+
+A cable being unplugged is one line, such as "Gi0/2 (Steam Deck) went down. Device 38:7c:76:3f:19:a0
+left." Speed and duplex are only reported while the link stays up, where a drop from 1000 to 100 can mean
+a bad cable (or a console going to sleep).
+
+Changes are **information** unless they need attention; those are marked as a **warning** and listed
+first: a port that should always be up going down, ports the switch shut down, growing error counters,
+hardware faults, restarts and lost switches. Ports that should always be up are:
+
+- links to other network equipment, and ports with "uplink" in their description, automatically;
+- the ones you list under **Ports that must stay up** in the app, or with `--must-be-up`. Give a port
+  number (`4`), name (`Gi0/12`) or word from its description (`NAS`), separated by commas. Put the switch
+  first to mean only that one (`core-sw1:4`). Listed ports also show under Problems whenever they're down.
+
+For the same reason, "link up/down" messages in the switch log are shown as information on other ports,
+although Cisco logs them as errors.
+
+Only things both scans read are compared. To keep comparing the same network, keep using the same scan
+name. The comparison reads the earlier `topology.json`, so `--format` must include `json`.
+
+## Finding IP addresses
+
+A switch that doesn't route knows its devices by MAC address, with few IPs. **Find IPs** in the app, or
+`--find-ips` on the command line, fills most of them in: it sends one tiny packet to
+every address on this computer's subnet and notes which MAC address answers. This works even for
+devices that ignore pings. It is off by default because it contacts every device, which security
+monitoring may notice.
+
+The size of the subnet comes from a scanned switch with an address on it (`Internet address is
+192.168.68.51/22`). If none has one, a /24 is assumed, and the scan log says so.
+
+It finds devices on the subnets this computer is directly connected to. Naming other subnets
+(`--find-ips 192.168.1.0/24,10.0.5.0/24`) helps when their router is scanned too. Only private
+addresses are allowed, up to 1,024 at a time. Devices that are asleep or on another VLAN stay without an IP.
+
+## Port errors and switch logs
+
+Every scan reads the error counters of each port and lists the ports with errors in the scan log, the
+report and `port_errors.csv`. The counters are totals since they were last cleared (usually the last
+reboot), so an old fault still shows; scan again later and compare to see whether a number is growing.
+CRC errors usually mean a bad cable, transceiver or duplex mismatch. Discards alone are normally
+congestion, so they are listed but not counted as errors.
+
+It also reads up to 1,000 of the newest messages from each switch's log. SSH gives the best result:
+
+- **SSH** reads the whole log buffer and also shows which ports are err-disabled. Some switches only
+  allow `show logging` in enable mode; if so the scan notes a warning, and supplying the enable secret
+  fixes it.
+- **SNMP** can read the log only on Cisco switches, which by default keep just the last message there
+  (`logging history size 500` on the switch keeps more). It can't tell that a port is err-disabled.
+
+**Log times** are converted to the time zone of the computer running the scan, with the switch's own
+text kept beside them. IOS writes UTC without a label unless `service timestamps log datetime localtime`
+is set, so unlabelled IOS times are read as UTC; the scan checks that one setting
+(`show running-config | include service timestamps`) and `show clock` to be sure. Times it can't pin
+down, such as those logged before the clock was set, are left as the switch wrote them.
+
+## Hardware health
+
+Over SSH, scans of Cisco switches also read:
+
+- **Environment**: temperature, fans, power supplies and the PoE budget (IOS and IOS-XE).
+- **PoE**: the power each port delivers, and to what (IOS and IOS-XE).
+- **Spanning tree**: the root, topology changes and where the last one came from, and blocked or
+  inconsistent ports, per VLAN (IOS, IOS-XE and NX-OS).
+- **Inventory**: models and serial numbers of the switch and its modules (IOS, IOS-XE and NX-OS).
+
+Faults, such as a failed fan or a faulty PoE port, are listed as warnings, and so is a link where two
+scanned switches disagree on duplex. Commands a model doesn't have are listed as notes, not errors.
+
 ## What it reads
 
 **SNMP** (read-only; it never writes to the switch):
@@ -175,6 +309,8 @@ You can supply secrets through environment variables, so they don't end up in sh
 |---|---|
 | Name, model, uptime, location | SNMPv2-MIB `system` |
 | Interfaces, speed, status, descriptions | IF-MIB `ifTable` / `ifXTable` |
+| Port errors and discards | IF-MIB, EtherLike-MIB |
+| Log messages (Cisco) | CISCO-SYSLOG-MIB |
 | Neighbors (any vendor) | LLDP-MIB (IEEE 802.1AB) |
 | Neighbors (Cisco) | CISCO-CDP-MIB |
 | MAC table, VLANs, port VLAN | Q-BRIDGE-MIB, BRIDGE-MIB |
@@ -182,8 +318,10 @@ You can supply secrets through environment variables, so they don't end up in sh
 | IP ↔ MAC | IP-MIB ARP tables |
 
 **SSH**: `show version`, `show interfaces status`, `show lldp neighbors detail`,
-`show cdp neighbors detail`, `show mac address-table`, `show ip arp` and `show vlan`. The output is
-parsed with the ntc-templates TextFSM library.
+`show cdp neighbors detail`, `show mac address-table`, `show ip arp`, `show vlan`, `show interfaces`,
+`show logging`, `show clock` and, on Cisco, `show env all`, `show power inline`,
+`show spanning-tree detail` and `show inventory`. The first seven are parsed with the ntc-templates
+TextFSM library.
 
 ### Older Cisco switches (2960, 3560, 3560-CX, 3750 and similar)
 
@@ -194,12 +332,12 @@ Choose **Cisco IOS** (`--ssh cisco_ios`). These switches work without any extra 
   and the `ssh-rsa` host key. Current versions of the SSH library switchscan uses (paramiko) have
   removed these, so a plain connection fails with "Incompatible ssh peer". switchscan adds them back
   as a last resort: a switch that supports modern algorithms still gets modern ones, and the SHA-1
-  ones are only used when a switch offers nothing newer. When that happens, the scan notes it as a
-  warning for that switch, because the switch's SSH could use an upgrade.
+  ones are only used when a switch offers nothing newer. When that happens, the scan adds a
+  note for that switch, because the switch's SSH could use an upgrade.
 - **Slow CPUs.** Logins and long MAC tables get extra time.
 - **IOS 12.x commands.** If `show mac address-table` is rejected, `show mac-address-table` is used
   instead.
-- **No LLDP.** Many older switches only run CDP. "LLDP is not enabled" is shown as a warning and
+- **No LLDP.** Many older switches only run CDP. "LLDP is not enabled" is shown as a note and
   CDP is used for neighbors.
 
 Not supported: switches that only allow SSH version 1 or Telnet. Run `ip ssh version 2` on the
@@ -241,6 +379,10 @@ python -m unittest discover -s tests -v
   `ssh-rsa`, plus IOS 12.x commands and no LLDP. It runs the full SSH collection against it.
 - `test_ssh_crawl`: crawling a mixed Cisco IOS / NX-OS / Arista network over SSH with one login,
   including skipped vendors, failed logins and crawl limits.
+- `test_compare`: comparing scans, and looking up IP addresses.
+- `test_health`: port error counters and log messages from IOS, NX-OS and EOS, and the saved files.
+- `test_gui`: the Windows app: form checks, background scans and stopping them, saved scans, the map
+  layout, and the window itself (skipped without a display).
 - `test_cli`: the credential and topology-name prompts, using scripted answers.
 - `test_snmpsim`: serves the demo network from the snmpsim SNMP agent on localhost and scans it
   with the real SNMP code (v1, v2c, v3 auth+priv, Cisco per-VLAN tables, wrong community).

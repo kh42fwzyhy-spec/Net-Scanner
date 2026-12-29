@@ -1,0 +1,343 @@
+"""What changed between two scans of the same network.
+
+Only things both scans actually read are compared, so a scan without MAC tables or
+hardware health, or one from an older version, doesn't look like everything vanished.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Iterable, Iterator
+
+from .hardware import is_fault, is_poe_fault
+from .health import COUNTERS
+from .model import Change, Device, Interface, Topology
+from .topology import locate_endpoints
+from .util import natural_key, norm_hostname, norm_ifname
+from .watch import UPLINK, label
+
+WARNING = "warning"
+REBOOT_SLACK = timedelta(minutes=10)
+
+
+@dataclass
+class _LinkChange(Change):
+    """A port that went up or down, collecting the changes that are only a result of that."""
+
+    port: str = ""  # normalised name
+    notes: list[str] = field(default_factory=list)
+
+    def plain(self) -> Change:
+        details = " ".join(f"{n}." for n in self.notes)
+        return Change(self.switch, self.kind, self.item, self.change, details=details, level=self.level)
+
+
+def load_topology(path: Path) -> Topology:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"not a switchscan topology file ({exc})") from exc
+    return Topology.from_dict(data)
+
+
+def earlier_scans(out_dir: Path) -> Iterator[Topology]:
+    """The readable scans saved before ``out_dir`` under the same name, newest first."""
+    try:
+        earlier = [p for p in out_dir.parent.iterdir() if natural_key(p.name) < natural_key(out_dir.name)]
+    except OSError:
+        return
+    for folder in sorted(earlier, key=lambda p: natural_key(p.name), reverse=True):
+        try:
+            topo = load_topology(folder / "topology.json")
+        except (OSError, ValueError):
+            continue
+        if topo.devices:
+            yield topo
+
+
+def local_time(iso: str, timespec: str = "seconds") -> str:
+    try:
+        return datetime.fromisoformat(iso).astimezone().replace(tzinfo=None).isoformat(" ", timespec)
+    except ValueError:
+        return iso
+
+
+def local_range(start: str, end: str) -> str:
+    """"2026-12-24 21:08 to 22:09", or one time if there is no ``start``."""
+    a, b = local_time(start, "minutes"), local_time(end, "minutes")
+    if not a:
+        return b
+    return f"{a} to {b.removeprefix(a[:11])}"
+
+
+def compare_with_previous(topo: Topology, out_dir: Path) -> None:
+    """Compare with the last scan of the same name, and look up which MACs older ones saw."""
+    previous = None
+    seen: dict[str, str] = {}
+    for old in earlier_scans(out_dir):
+        previous = previous or old
+        for d in old.devices:
+            for m in d.mac_table:
+                seen.setdefault(m.mac, old.scanned_at)
+        if old.seen_before:  # it already sums up the ones before it
+            seen = old.seen_before | seen
+            break
+    topo.seen_before = seen
+    compare_with(topo, previous)
+
+
+def compare_with(topo: Topology, old: Topology | None) -> None:
+    """Record the changes since ``old`` in ``topo``, and list them in its scan log."""
+    if old is None or not topo.devices:
+        return
+    _keep_uplinks(old, topo)
+    topo.compared_with, topo.changes = old.scanned_at, compare(old, topo)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    topo.scan_log += [f"{stamp}  {line}" for line in summary_lines(topo)]
+
+
+def _keep_uplinks(old: Topology, new: Topology) -> None:
+    """An uplink that is down has no neighbor to recognise it by, so remember that it was one."""
+    uplinks = {(norm_hostname(d.id), norm_ifname(i.name)) for d in old.devices for i in d.interfaces if i.watch == UPLINK}
+    for d in new.devices:
+        for i in d.interfaces:
+            if not i.watch and i.oper_status != "up" and (norm_hostname(d.id), norm_ifname(i.name)) in uplinks:
+                i.watch = UPLINK
+
+
+def summary_lines(topo: Topology) -> list[str]:
+    if not topo.compared_with:
+        return []
+    since = local_time(topo.compared_with)
+    if not topo.changes:
+        return [f"no changes since the scan of {since}"]
+    warnings = sum(c.level == WARNING for c in topo.changes)
+    return [f"{len(topo.changes)} change(s) since the scan of {since}" + (f", {warnings} to look at:" if warnings else ":"),
+            *(("  WARNING: " if c.level == WARNING else "  ") + describe(c) for c in topo.changes)]
+
+
+def describe(c: Change) -> str:
+    return f"{c.switch}: {sentence(c)}"
+
+
+def sentence(c: Change) -> str:
+    text = f"{c.item} {c.change}"
+    if c.before and c.after:
+        text += f": {c.before} -> {c.after}"
+    elif c.before or c.after:
+        text += f": {c.before or c.after}"
+    return f"{text}. {c.details}" if c.details else text
+
+
+def compare(old: Topology, new: Topology) -> list[Change]:
+    before, after = ({norm_hostname(d.id): d for d in t.devices} for t in (old, new))
+    failed = {f["host"]: f["error"] for f in new.failures}
+    changes: list[Change] = []
+    for key, d in before.items():
+        if key not in after:
+            why = failed.get(d.host, "")
+            changes.append(Change(d.id, "Switch", d.host, "could not be scanned this time" if why else "not found this time",
+                                  details=why, level=WARNING))
+    changes += [Change(d.id, "Switch", d.host, "is new") for key, d in after.items() if key not in before]
+    for key, d in after.items():
+        if key in before:
+            changes += _device(before[key], d, _elapsed(old, new))
+    links = {(c.switch, c.port): c for c in changes if isinstance(c, _LinkChange)}
+    changes += _macs(old, new, before.keys() & after.keys(), links)
+    changes = [c.plain() if isinstance(c, _LinkChange) else c for c in changes]
+    return sorted(changes, key=lambda c: c.level != WARNING)  # warnings first, otherwise as found
+
+
+def _elapsed(old: Topology, new: Topology) -> timedelta | None:
+    try:
+        return datetime.fromisoformat(new.scanned_at) - datetime.fromisoformat(old.scanned_at)
+    except (ValueError, TypeError):
+        return None
+
+
+def _set_changes(d: Device, kind: str, old: Iterable[str], new: Iterable[str], added: str, removed: str) -> list[Change]:
+    old, new = set(old), set(new)
+    return [Change(d.id, kind, x, added) for x in sorted(new - old, key=natural_key)] + \
+           [Change(d.id, kind, x, removed) for x in sorted(old - new, key=natural_key)]
+
+
+def _port(switch: str, was: Interface, port: Interface) -> list[Change]:
+    """Changes on one port. Speed and duplex only count while the link stays up: they
+    always change when a cable is unplugged."""
+    out: list[Change] = []
+    item = label(port)
+
+    def add(change: str, a="", b="", details: str = "", warn: bool = False) -> None:
+        out.append(Change(switch, "Port", item, change, str(a), str(b), details, WARNING if warn else "info"))
+
+    went = was.oper_status and port.oper_status and (was.oper_status == "up") != (port.oper_status == "up")
+    if went:
+        up = port.oper_status == "up"
+        link = _LinkChange(switch, "Port", item, "came up" if up else "went down", port=norm_ifname(port.name),
+                           level=WARNING if port.watch and not up else "info")
+        if port.err_disabled:
+            link.level = WARNING
+            link.notes.append("The switch shut it down after a fault (err-disabled)")
+        elif was.admin_status != port.admin_status and "down" in (was.admin_status, port.admin_status):
+            link.notes.append(f"It was {'enabled' if up else 'disabled'} in the switch's settings")
+        out.append(link)
+    elif was.err_disabled != port.err_disabled:
+        add("is now err-disabled" if port.err_disabled else "is no longer err-disabled", warn=port.err_disabled)
+    elif was.admin_status and port.admin_status and was.admin_status != port.admin_status:
+        add("was disabled in the switch's settings" if port.admin_status == "down" else "was enabled in the switch's settings")
+
+    if was.oper_status == port.oper_status == "up":
+        if was.speed_mbps and port.speed_mbps and was.speed_mbps != port.speed_mbps:
+            dropped = port.speed_mbps < was.speed_mbps
+            add("speed dropped" if dropped else "speed went up", f"{was.speed_mbps} Mbps", f"{port.speed_mbps} Mbps",
+                "Normal for a device going to sleep; otherwise it can mean a bad cable" if dropped else "",
+                warn=dropped and bool(port.watch))
+        a, b = was.duplex.split(" ")[0], port.duplex.split(" ")[0]  # "full" is "full (auto)"
+        if a and b and a != b:
+            add("duplex changed", a, b, warn=b == "half")
+    if was.vlan is not None and port.vlan is not None and was.vlan != port.vlan:
+        add("VLAN changed", was.vlan, port.vlan)
+    if was.alias != port.alias:
+        out.append(Change(switch, "Port", port.name, "description " + (
+            "added" if not was.alias else "removed" if not port.alias else "changed"), was.alias, port.alias))
+    for name in ("in_errors", "crc_errors", "out_errors"):
+        a, b = getattr(was, name), getattr(port, name)
+        if a is not None and b is not None and b > a:
+            out.append(Change(switch, "Port errors", item, f"{COUNTERS[name]} went up", str(a), str(b), level=WARNING))
+    return out
+
+
+def _device(old: Device, new: Device, elapsed: timedelta | None) -> list[Change]:
+    out: list[Change] = []
+
+    def changed(kind: str, item: str, what: str, a: str, b: str, warn: bool = False) -> None:
+        if a and b and a != b:
+            out.append(Change(new.id, kind, item, what, a, b, level=WARNING if warn else "info"))
+
+    rebooted = False
+    if old.uptime_seconds is not None and new.uptime_seconds is not None and elapsed is not None:
+        expected = timedelta(seconds=old.uptime_seconds) + elapsed
+        rebooted = timedelta(seconds=new.uptime_seconds) < expected - REBOOT_SLACK
+        if rebooted:
+            hours, minutes = divmod(new.uptime_seconds // 60, 60)
+            out.append(Change(new.id, "Switch", new.host, "restarted", details=f"Up for {hours}h {minutes:02}m",
+                              level=WARNING))
+    same_method = old.collected_via == new.collected_via  # SNMP and SSH word and list some things differently
+    if same_method:
+        changed("Switch", "software", "changed", old.sys_descr, new.sys_descr)
+    changed("Switch", "management address", "changed", old.host, new.host)
+
+    ports = {norm_ifname(i.name): i for i in old.interfaces}
+    labels = {norm_ifname(i.name): label(i) for i in [*old.interfaces, *new.interfaces]}
+    for port in new.interfaces:
+        was = ports.get(norm_ifname(port.name))
+        if was is None:
+            continue
+        out += _port(new.id, was, port)
+    if same_method and ports and new.interfaces:
+        out += _set_changes(new, "Port", [i.name for i in old.interfaces], [i.name for i in new.interfaces],
+                            "is new", "is gone")
+
+    def neighbors(d: Device) -> dict[tuple[str, str], None]:
+        return {(n.remote_name.split(".")[0] or n.remote_chassis_id, norm_ifname(n.local_port)): None for n in d.neighbors}
+
+    links = {c.port: c for c in out if isinstance(c, _LinkChange)}
+    seen, was_seen = neighbors(new), neighbors(old)
+    for (name, port), what in [*((k, "appeared") for k in seen if k not in was_seen),
+                               *((k, "is gone") for k in was_seen if k not in seen)]:
+        if port in links:
+            links[port].notes.append(f"Neighbor {name} {what}")
+        else:
+            out.append(Change(new.id, "Neighbor", name, what, details=f"On {labels.get(port, port)}"))
+    if old.vlans and new.vlans:
+        out += _set_changes(new, "VLAN", (f"{v.id} {v.name}".strip() for v in old.vlans),
+                            (f"{v.id} {v.name}".strip() for v in new.vlans), "was added", "was removed")
+
+    if old.environment and new.environment:
+        status = {r.item: r.status for r in old.environment}
+        for r in new.environment:
+            was_status = status.get(r.item, "")
+            if not set(was_status.split(", ")) <= set(r.status.split(", ")):  # older scans split "OK, GREEN" in two
+                changed("Environment", r.item, "status changed", was_status, r.status, warn=is_fault(r.status))
+    poe = {p.port: p for p in old.poe}
+    for p in new.poe:
+        if p.port in poe:
+            changed("PoE", labels.get(norm_ifname(p.port), p.port), "power changed", poe[p.port].oper, p.oper,
+                    warn=is_poe_fault(p.oper))
+    trees = {s.instance: s for s in old.spanning_tree}
+    for s in new.spanning_tree:
+        was = trees.get(s.instance)
+        if was is None:
+            continue
+        changed("Spanning tree", s.instance, "root changed", was.root, s.root, warn=True)
+        if not rebooted and None not in (was.topology_changes, s.topology_changes) \
+                and s.topology_changes > was.topology_changes:
+            out.append(Change(new.id, "Spanning tree", s.instance, "topology changes went up",
+                              str(was.topology_changes), str(s.topology_changes)))
+        out += _set_changes(new, "Spanning tree", (f"{p} in {s.instance}" for p in was.blocked_ports),
+                            (f"{p} in {s.instance}" for p in s.blocked_ports), "is now blocked", "is no longer blocked")
+    if old.inventory and new.inventory:
+        out += _set_changes(new, "Inventory", (f"{i.model} {i.serial}".strip() for i in old.inventory),
+                            (f"{i.model} {i.serial}".strip() for i in new.inventory), "was added", "was removed")
+    return out
+
+
+def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _LinkChange]) -> list[Change]:
+    """Devices that appeared, left or moved, each reported once however many switches saw it.
+
+    Those that came or went with their port are added to that port's line instead."""
+    names = {(d.id, norm_ifname(i.name)): label(i) for d in [*old.devices, *new.devices] for i in d.interfaces}
+
+    def located(topo: Topology):
+        with_macs = {norm_hostname(d.id) for d in topo.devices if d.mac_table}
+        alias = {k.lower(): d.id for d in topo.devices for k in (d.chassis_id, norm_hostname(d.sys_name)) if k}
+        return {e.mac: e for e in locate_endpoints(topo.devices, alias)}, with_macs
+
+    before, had = located(old)
+    after, have = located(new)
+    comparable = common & had & have  # switches whose MAC table was read both times
+
+    def where(e) -> str:
+        return f"{e.switch} {names.get((e.switch, norm_ifname(e.port)), e.port)}"
+
+    def device(mac: str, e) -> str:
+        # Phones and tablets make up addresses like these, and change them from time to time
+        notes = [e.ip] if e.ip else []
+        if int(mac[:2], 16) & 2:
+            notes.append("randomised address")
+        return mac + (f" ({', '.join(notes)})" if notes else "")
+
+    out = []
+
+    def report(mac: str, e, what: str, link_state: str, last_seen: str = "") -> None:
+        seen = f"last seen {local_time(last_seen)}" if last_seen else ""
+        link = links.get((e.switch, norm_ifname(e.port)))
+        if link and link.change == link_state:
+            link.notes.append(f"Device {device(mac, e)} {what}" + (f" ({seen})" if seen else ""))
+        else:
+            out.append(Change(e.switch, "Device", device(mac, e), what,
+                              details=f"On {where(e)}" + (f", {seen}" if seen else "")))
+
+    for mac, e in after.items():
+        was = before.get(mac)
+        if norm_hostname(e.switch) not in comparable:
+            continue
+        if was is None:
+            last_seen = new.seen_before.get(mac, "")
+            if last_seen and last_seen <= old.scanned_at:
+                report(mac, e, "came back", "came up", last_seen)
+            else:
+                report(mac, e, "appeared for the first time" if new.seen_before and not last_seen else "appeared",
+                       "came up")
+        elif norm_hostname(was.switch) in comparable:
+            if (was.switch, norm_ifname(was.port)) != (e.switch, norm_ifname(e.port)):
+                out.append(Change(e.switch, "Device", device(mac, e), "moved", where(was), where(e)))
+            elif was.ip and e.ip and was.ip != e.ip:
+                out.append(Change(e.switch, "Device", device(mac, e), "IP address changed", was.ip, e.ip))
+    for mac, e in before.items():
+        if mac not in after and norm_hostname(e.switch) in comparable:
+            report(mac, e, "left", "went down")
+    return out

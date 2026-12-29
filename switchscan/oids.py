@@ -9,6 +9,9 @@ SYS_CONTACT = SYSTEM + ".4.0"
 SYS_NAME = SYSTEM + ".5.0"
 SYS_LOCATION = SYSTEM + ".6.0"
 
+# IP-MIB: the switch's own addresses
+IP_NETMASK = "1.3.6.1.2.1.4.20.1.3"
+
 # IF-MIB
 IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 IF_TYPE = "1.3.6.1.2.1.2.2.1.3"
@@ -19,6 +22,23 @@ IF_OPER_STATUS = "1.3.6.1.2.1.2.2.1.8"
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
 IF_HIGH_SPEED = "1.3.6.1.2.1.31.1.1.1.15"
 IF_ALIAS = "1.3.6.1.2.1.31.1.1.1.18"
+
+IF_IN_DISCARDS = "1.3.6.1.2.1.2.2.1.13"
+IF_IN_ERRORS = "1.3.6.1.2.1.2.2.1.14"
+IF_OUT_DISCARDS = "1.3.6.1.2.1.2.2.1.19"
+IF_OUT_ERRORS = "1.3.6.1.2.1.2.2.1.20"
+
+# EtherLike-MIB
+DOT3_FCS_ERRORS = "1.3.6.1.2.1.10.7.2.1.3"
+DOT3_DUPLEX = "1.3.6.1.2.1.10.7.2.1.19"
+
+# CISCO-SYSLOG-MIB log history (most switches keep only the last few messages here)
+CLOG_HISTORY = "1.3.6.1.4.1.9.9.41.1.2.3.1"
+CLOG_FACILITY = CLOG_HISTORY + ".2"
+CLOG_SEVERITY = CLOG_HISTORY + ".3"  # syslog severity + 1
+CLOG_NAME = CLOG_HISTORY + ".4"
+CLOG_TEXT = CLOG_HISTORY + ".5"
+CLOG_TIMESTAMP = CLOG_HISTORY + ".6"  # sysUpTime when it was logged
 
 # LLDP-MIB (IEEE 802.1AB)
 LLDP = "1.0.8802.1.1.2.1"

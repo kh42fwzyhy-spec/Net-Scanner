@@ -9,16 +9,21 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Callable
 
+from . import watch
 from .classify import INFRA, classify_neighbor
+from .health import check_summary, describe, has_errors, port_errors
 from .model import Device, Neighbor, Topology
 from .snmp import SnmpCredentials, SnmpWalker, Walker
 from .snmp_collect import SnmpCollector
+from .sweep import AUTO, fill_ips, own_address, own_subnet, parse_subnets, sweep
 from .topology import build_topology
-from .util import norm_hostname
+from .util import norm_hostname, norm_ifname
 
+MAX_PORTS_SHOWN = 20  # ports with errors listed per switch while scanning; the reports have them all
 UNLIMITED = -1  # ScanOptions.depth: crawl until no new switches are found
 
 # Vendors seen in CDP/LLDP that the SSH collector has no commands for.
@@ -43,6 +48,10 @@ class ScanOptions:
     max_devices: int = 50
     concurrency: int = 8
     collect_macs: bool = True
+    collect_logs: bool = True  # read the switches' own log messages
+    sweep: str = ""  # look up IPs: "auto" for this computer's subnet, or subnets; see sweep.py
+    watch_ports: str = ""  # ports that should always be up; see watch.py
+    collect_health: bool = True  # temperature, PoE, spanning tree and inventory (SSH, Cisco)
     include_hosts: bool = False  # add servers/PCs (LLDP hosts and MAC/ARP endpoints) to the topology
     # Lets demo mode and tests swap in a fake SNMP walker / SSH collector.
     walker_factory: Callable[[str], Walker] | None = None
@@ -99,19 +108,42 @@ async def _scan_one(host: str, opts: ScanOptions, device_type: str = "") -> Devi
         return await asyncio.to_thread(
             collect_ssh, host, device_type, opts.ssh_user, opts.ssh_password,
             opts.ssh_port, opts.enable_secret, opts.collect_macs,
+            collect_logs=opts.collect_logs, collect_health=opts.collect_health,
         )
     if opts.walker_factory:
         walker = opts.walker_factory(host)
-        return await SnmpCollector(walker, host, opts.collect_macs).collect()
+        return await SnmpCollector(walker, host, opts.collect_macs, opts.collect_logs).collect()
     walker = SnmpWalker(host, opts.snmp or SnmpCredentials(), opts.snmp_port, opts.timeout, opts.retries)
     try:
         await walker.open()
-        return await SnmpCollector(walker, host, opts.collect_macs).collect()
+        return await SnmpCollector(walker, host, opts.collect_macs, opts.collect_logs).collect()
     finally:
         walker.close()
 
 
+def check_duplex(topo: Topology) -> list[str]:
+    """Warn where two scanned switches disagree on a link's duplex, a classic cause of errors."""
+    ports = {(d.id, norm_ifname(i.name)): (d, i) for d in topo.devices for i in d.interfaces}
+    warnings = []
+    for link in topo.links:
+        a, b = ports.get((link.a, norm_ifname(link.a_port))), ports.get((link.b, norm_ifname(link.b_port)))
+        if a and b and {a[1].duplex.split(" ")[0], b[1].duplex.split(" ")[0]} == {"half", "full"}:
+            warnings.append(f"duplex mismatch: {link.a} {link.a_port} is {a[1].duplex}, "
+                            f"{link.b} {link.b_port} is {b[1].duplex}")
+            a[0].errors.append(warnings[-1])
+    return warnings
+
+
 async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
+    log: list[str] = []
+    show = opts.progress
+
+    def progress(msg: str) -> None:
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log.extend(f"{stamp}  {line}" for line in msg.splitlines() if line.strip())
+        show(msg)
+
+    opts = replace(opts, progress=progress)
     devices: list[Device] = []
     failures: list[dict] = []
     attempted: set[str] = set()
@@ -127,6 +159,11 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
                 return await _scan_one(host, opts, device_type)
             except Exception as exc:  # report and keep going with the others
                 return exc
+
+    # Before the switches are read, so that a scanned router has the answers in its ARP table too
+    looked_up: dict[str, str] = {}
+    if opts.sweep and opts.sweep != AUTO:
+        looked_up = await sweep(parse_subnets(opts.sweep), opts.progress)
 
     # host -> SSH device type ("" = use the one the user chose)
     frontier: dict[str, str] = {h: "" for h in seeds}
@@ -159,8 +196,18 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
             devices.append(result)
             opts.progress(
                 f"  {host}: {result.sys_name or '?'} - {len(result.interfaces)} interfaces, "
-                f"{len(result.neighbors)} neighbors, {len(result.mac_table)} MACs"
+                f"{len(result.neighbors)} neighbors, {len(result.mac_table)} MACs, {len(result.log)} log messages"
             )
+            for warning in result.errors:
+                opts.progress(f"    warning: {warning}")
+            for notice in result.notices:
+                opts.progress(f"    note: {notice}")
+            opts.progress(f"    {check_summary(result)}")
+            faulty = [i for i in port_errors(result) if has_errors(i)]
+            for i in faulty[:MAX_PORTS_SHOWN]:
+                opts.progress(f"    port error: {i.name}: {describe(i)}")
+            if len(faulty) > MAX_PORTS_SHOWN:
+                opts.progress(f"    ... and {len(faulty) - MAX_PORTS_SHOWN} more ports with errors")
             if level >= max_level:
                 continue
             own_type = frontier[host] or opts.ssh_device_type
@@ -183,4 +230,29 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
                 next_frontier[ip] = device_type
         frontier = next_frontier
 
-    return build_topology(devices, failures, include_hosts=opts.include_hosts)
+    for entry in watch.mark(devices, opts.watch_ports):
+        opts.progress(f"note: no scanned port matches '{entry}' in the list of ports that must stay up")
+    for d in devices:
+        for warning in watch.down_ports(d):
+            d.errors.append(warning)
+            opts.progress(f"warning: {d.id}: {warning}")
+    if opts.sweep == AUTO and devices:  # afterwards, because the switches know how large the subnet is
+        own = own_address(devices[0].host)
+        if own is None:
+            opts.progress("not looking up IP addresses: this computer isn't on a private IPv4 network")
+        else:
+            subnet, remark = own_subnet(own, devices)
+            if remark:
+                opts.progress(f"note: {remark}")
+            looked_up = await sweep([subnet], opts.progress)
+    fill_ips(devices, looked_up)
+    if looked_up:
+        entries = {m.mac: m.ip for d in devices for m in d.mac_table}
+        opts.progress(f"\n{sum(map(bool, entries.values()))} of {len(entries)} MAC addresses have an IP")
+    topo = build_topology(devices, failures, include_hosts=opts.include_hosts)
+    for warning in check_duplex(topo):
+        opts.progress(f"warning: {warning}")
+    opts.progress(f"\nfinished: {len(devices)} switch(es) scanned, {len(failures)} failed or skipped, "
+                  f"{sum(has_errors(i) for d in devices for i in d.interfaces)} port(s) with errors")
+    topo.scan_log = log
+    return topo

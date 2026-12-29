@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+from datetime import datetime, timedelta, timezone
 
 from . import oids
-from .model import ArpEntry, Device, Interface, MacEntry, Neighbor, Vlan
+from .health import MAX_LOG_ENTRIES, link_log_to_ports
+from .model import ArpEntry, Device, Interface, LogEntry, MacEntry, Neighbor, Vlan
 from .snmp import OidTuple, Rows, SnmpError, Value, Walker, oid_tuple
 from .util import fmt_mac, is_printable, natural_key, norm_ifname, octets_to_ip, to_text
 
@@ -81,10 +84,11 @@ def _cdp_caps(raw: Value) -> list[str]:
 
 
 class SnmpCollector:
-    def __init__(self, walker: Walker, host: str, collect_macs: bool = True):
+    def __init__(self, walker: Walker, host: str, collect_macs: bool = True, collect_logs: bool = True):
         self.w = walker
         self.host = host
         self.collect_macs = collect_macs
+        self.collect_logs = collect_logs
         self.device = Device(host=host, collected_via="snmp")
         self.if_by_index: dict[int, Interface] = {}
 
@@ -107,9 +111,12 @@ class SnmpCollector:
         await self._lldp()
         await self._cdp()
         await self._vlans()
+        await self._addresses()
         await self._arp()
         if self.collect_macs:
             await self._mac_table()
+        if self.collect_logs:
+            await self._log()
         return self.device
 
     # --- system -----------------------------------------------------------
@@ -133,6 +140,8 @@ class SnmpCollector:
             oids.IF_DESCR, oids.IF_TYPE, oids.IF_SPEED, oids.IF_PHYS_ADDRESS,
             oids.IF_ADMIN_STATUS, oids.IF_OPER_STATUS, oids.IF_NAME,
             oids.IF_HIGH_SPEED, oids.IF_ALIAS,
+            oids.IF_IN_ERRORS, oids.IF_OUT_ERRORS, oids.IF_IN_DISCARDS, oids.IF_OUT_DISCARDS,
+            oids.DOT3_FCS_ERRORS, oids.DOT3_DUPLEX,
         )
         descr = column(rows, oids.IF_DESCR)
         types = column(rows, oids.IF_TYPE)
@@ -143,6 +152,11 @@ class SnmpCollector:
         names = column(rows, oids.IF_NAME)
         high = column(rows, oids.IF_HIGH_SPEED)
         alias = column(rows, oids.IF_ALIAS)
+        duplex = column(rows, oids.DOT3_DUPLEX)
+        counters = {field: column(rows, oid) for field, oid in (
+            ("in_errors", oids.IF_IN_ERRORS), ("out_errors", oids.IF_OUT_ERRORS),
+            ("in_discards", oids.IF_IN_DISCARDS), ("out_discards", oids.IF_OUT_DISCARDS),
+            ("crc_errors", oids.DOT3_FCS_ERRORS))}
 
         for idx in sorted(set(descr) | set(names)):
             i = idx[0]
@@ -159,6 +173,8 @@ class SnmpCollector:
                 admin_status=IF_STATUS.get(admin.get(idx), ""),
                 oper_status=IF_STATUS.get(oper.get(idx), ""),
                 mac=fmt_mac(phys[idx]) if isinstance(phys.get(idx), bytes) else "",
+                duplex={2: "half", 3: "full"}.get(duplex.get(idx), ""),
+                **{field: values.get(idx) for field, values in counters.items()},
             )
             self.if_by_index[i] = iface
             self.device.interfaces.append(iface)
@@ -168,6 +184,28 @@ class SnmpCollector:
             return ""
         iface = self.if_by_index.get(ifindex)
         return iface.name if iface else f"ifIndex {ifindex}"
+
+    # --- switch log (Cisco only; no standard MIB has one) ------------------
+    async def _log(self) -> None:
+        if not self.device.sys_object_id.startswith(oids.CISCO_ENTERPRISE):
+            return
+        rows = await self._walk(oids.CLOG_HISTORY)
+        facility = column(rows, oids.CLOG_FACILITY)
+        severity = column(rows, oids.CLOG_SEVERITY)
+        names = column(rows, oids.CLOG_NAME)
+        logged_at = column(rows, oids.CLOG_TIMESTAMP)
+        for idx, text in sorted(column(rows, oids.CLOG_TEXT).items())[-MAX_LOG_ENTRIES:]:
+            level = severity.get(idx)
+            level = level - 1 if isinstance(level, int) else 6
+            when, utc, now, ticks = "", "", self.device.uptime_seconds, logged_at.get(idx)
+            if now is not None and isinstance(ticks, int) and ticks // 100 <= now:
+                minutes = (now - ticks // 100) // 60
+                utc = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="minutes")
+                when = f"{minutes // 1440}d {minutes // 60 % 24:02}h {minutes % 60:02}m before scan"
+            self.device.log.append(LogEntry(
+                time=when, utc=utc, severity=level, message=to_text(text),
+                code=f"{to_text(facility.get(idx))}-{level}-{to_text(names.get(idx))}"))
+        link_log_to_ports(self.device)
 
     # --- LLDP -------------------------------------------------------------
     async def _lldp(self) -> None:
@@ -309,6 +347,13 @@ class SnmpCollector:
         self.device.vlans = [Vlan(id=v, name=n) for v, n in sorted(vlans.items())]
 
     # --- ARP --------------------------------------------------------------
+    async def _addresses(self) -> None:
+        for idx, mask in column(await self._walk(oids.IP_NETMASK), oids.IP_NETMASK).items():
+            try:
+                self.device.addresses.append(ipaddress.IPv4Interface(f"{'.'.join(map(str, idx))}/{mask}").with_prefixlen)
+            except ValueError:
+                continue
+
     async def _arp(self) -> None:
         rows = await self._walk(oids.IP_NET_TO_MEDIA_PHYS)
         for idx, mac in column(rows, oids.IP_NET_TO_MEDIA_PHYS).items():

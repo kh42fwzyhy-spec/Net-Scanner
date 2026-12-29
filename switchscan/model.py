@@ -18,6 +18,74 @@ class Interface:
     oper_status: str = ""
     mac: str = ""
     vlan: int | None = None
+    duplex: str = ""  # "full", "half", with " (auto)" when negotiated, or "auto" while down
+    # Counters since they were last cleared (usually the last reboot); None = not reported
+    in_errors: int | None = None
+    crc_errors: int | None = None
+    out_errors: int | None = None
+    in_discards: int | None = None
+    out_discards: int | None = None
+    err_disabled: bool = False  # shut down by the switch itself after a fault (SSH scans only)
+    watch: str = ""  # why it should always be up: "listed" by the user, or an "uplink"; see watch.py
+
+
+@dataclass
+class LogEntry:
+    """One message from the switch's own log."""
+
+    time: str  # as the switch shows it
+    severity: int  # syslog: 0 emergency ... 7 debug
+    code: str  # e.g. "LINK-3-UPDOWN"
+    message: str
+    port: str = ""
+    utc: str = ""  # ISO 8601, when the real time could be worked out
+
+
+@dataclass
+class Reading:
+    """One temperature, fan, power supply or power budget."""
+
+    item: str
+    reading: str = ""
+    status: str = ""
+
+
+@dataclass
+class PoePort:
+    port: str
+    admin: str
+    oper: str
+    watts: float
+    max_watts: float | None = None
+    device: str = ""
+    poe_class: str = ""
+
+
+@dataclass
+class StpInstance:
+    """Spanning tree for one VLAN (or MST instance)."""
+
+    instance: str
+    protocol: str = ""
+    root: str = ""  # "this switch" or the root bridge's address
+    root_port: str = ""
+    topology_changes: int | None = None
+    last_change: str = ""  # how long ago, as the switch shows it
+    last_change_port: str = ""
+    # ISO 8601. The switch rounds the age down, so the change was somewhere between these two times
+    last_change_from_utc: str = ""  # "" = the time below is exact
+    last_change_utc: str = ""
+    blocked_ports: list[str] = field(default_factory=list)
+    inconsistent_ports: list[str] = field(default_factory=list)
+
+
+@dataclass
+class InventoryItem:
+    name: str
+    description: str = ""
+    model: str = ""
+    version: str = ""
+    serial: str = ""
 
 
 @dataclass
@@ -67,18 +135,29 @@ class Device:
     contact: str = ""
     location: str = ""
     chassis_id: str = ""
+    addresses: list[str] = field(default_factory=list)  # its own, with the subnet size: "192.168.68.51/22"
     interfaces: list[Interface] = field(default_factory=list)
     neighbors: list[Neighbor] = field(default_factory=list)
     mac_table: list[MacEntry] = field(default_factory=list)
     arp: list[ArpEntry] = field(default_factory=list)
     vlans: list[Vlan] = field(default_factory=list)
+    log: list[LogEntry] = field(default_factory=list)
+    environment: list[Reading] = field(default_factory=list)
+    poe: list[PoePort] = field(default_factory=list)
+    spanning_tree: list[StpInstance] = field(default_factory=list)
+    inventory: list[InventoryItem] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)  # worth knowing, but nothing went wrong
     # SSH only: CLI command -> raw output, saved to the switch's folder (not the topology JSON)
     raw_output: dict[str, str] = field(default_factory=dict, repr=False)
 
     @property
     def id(self) -> str:
         return self.sys_name or self.host
+
+    @property
+    def serial(self) -> str:
+        return next((i.serial for i in self.inventory if i.serial), "")
 
 
 @dataclass
@@ -114,6 +193,20 @@ class Endpoint:
 
 
 @dataclass
+class Change:
+    """One difference from an earlier scan. ``before`` and ``after`` are blank where they don't apply."""
+
+    switch: str
+    kind: str  # "Port", "Device", "Neighbor", ...
+    item: str
+    change: str
+    before: str = ""
+    after: str = ""
+    details: str = ""
+    level: str = "info"  # or "warning"
+
+
+@dataclass
 class Topology:
     devices: list[Device]
     nodes: list[Node]
@@ -124,9 +217,44 @@ class Topology:
     scanned_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+    compared_with: str = ""  # scanned_at of the earlier scan in ``changes``; "" = nothing to compare with
+    changes: list[Change] = field(default_factory=list)
+    # MAC -> scanned_at of the last scan before this one that saw it, in any scan with the same name
+    seen_before: dict[str, str] = field(default_factory=dict)
+    # What the scan did, line by line; saved as scan.log (not in the topology JSON)
+    scan_log: list[str] = field(default_factory=list, repr=False)
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        data.pop("scan_log")
         for d in data["devices"]:
             d.pop("raw_output", None)
         return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Topology:
+        """Rebuild a topology from ``to_dict()`` output (a saved ``topology.json``)."""
+        try:
+            devices = []
+            for d in data["devices"]:
+                d = dict(d)
+                for key, row_type in (("interfaces", Interface), ("neighbors", Neighbor),
+                                      ("mac_table", MacEntry), ("arp", ArpEntry), ("vlans", Vlan), ("log", LogEntry), ("environment", Reading),
+                                      ("poe", PoePort), ("spanning_tree", StpInstance),
+                                      ("inventory", InventoryItem)):
+                    d[key] = [row_type(**row) for row in d.get(key, [])]
+                devices.append(Device(**d))
+            return cls(
+                devices=devices,
+                nodes=[Node(**n) for n in data["nodes"]],
+                links=[Link(**l) for l in data["links"]],
+                endpoints=[Endpoint(**e) for e in data.get("endpoints", [])],
+                failures=[{"host": f["host"], "error": f["error"]} for f in data.get("failures", [])],
+                include_hosts=bool(data.get("include_hosts", False)),
+                compared_with=str(data.get("compared_with", "")),
+                changes=[Change(**c) for c in data.get("changes", [])],
+                seen_before=dict(data.get("seen_before", {})),
+                scanned_at=str(data.get("scanned_at", "")),
+            )
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"not a switchscan topology file ({exc})") from exc

@@ -15,5 +15,11 @@ test = ["snmpsim>=1.1"]
 [project.scripts]
 switchscan = "switchscan.cli:main"
 
+[project.gui-scripts]
+switchscan-gui = "switchscan.gui:main"
+
 [tool.setuptools]
 packages = ["switchscan"]
+
+[tool.setuptools.package-data]
+switchscan = ["switchscan.ico"]

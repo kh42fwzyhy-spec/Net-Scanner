@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import unittest
+from datetime import datetime
 
 import paramiko
 
@@ -106,10 +107,47 @@ class OldSwitchCollectTest(unittest.TestCase):
         self.assertEqual(macs["00:11:22:33:44:55"], ("Gi0/2", 10, "10.1.10.25"))
         self.assertIn("show mac-address-table", self.device.raw_output)
 
+    def test_port_errors_and_switch_log(self):
+        ports = {i.name: i for i in self.device.interfaces}
+        bad = ports["Gi0/2"]
+        self.assertEqual((bad.in_errors, bad.crc_errors, bad.out_errors, bad.out_discards), (25, 20, 3, 0))
+        self.assertEqual((ports["Gi0/1"].in_errors, ports["Gi0/1"].out_discards), (0, 7))
+        self.assertEqual([i.name for i in ports.values() if i.err_disabled], ["Gi0/3"])
+        self.assertEqual([(e.time, e.severity, e.code, e.port) for e in self.device.log], [
+            ("*Mar  1 00:01:02.123", 5, "SYS-5-CONFIG_I", ""),
+            ("Dec 28 09:15:01 UTC", 4, "PM-4-ERR_DISABLE", "Gi0/3"),
+            ("Dec 28 09:16:40.001", 3, "LINK-3-UPDOWN", "Gi0/2"),
+            ("3w2d", 3, "SYS-3-CPUHOG", "")])
+        self.assertFalse([e for e in self.device.errors if e.startswith(("show interfaces", "show logging"))])
+
+    def test_details_from_show_interfaces_and_version(self):
+        port = self.device.interfaces[1]
+        self.assertEqual(self.device.uptime_seconds, 23 * 86400 + 4 * 3600 + 60)
+        self.assertTrue(port.alias.startswith("Uplink to TP-Link port 7"))
+        self.assertEqual((port.mac, port.duplex), ("00:11:22:33:44:82", "half (auto)"))
+        self.assertTrue(self.device.log[1].utc.endswith("-28T09:15:01+00:00"))
+
+    def test_hardware_health(self):
+        d = self.device
+        self.assertEqual(d.serial, "FOC2222Y0AB")
+        self.assertIn(("47 °C, yellow at 80 °C, red at 90 °C", "OK, GREEN"), [(r.reading, r.status) for r in d.environment])
+        self.assertEqual([(p.port, p.oper, p.watts) for p in d.poe],
+                         [("Gi0/1", "off", 0.0), ("Gi0/2", "on", 15.4), ("Gi0/3", "faulty", 0.0)])
+        self.assertEqual(d.addresses, ["192.168.68.51/22"])
+        first, second = d.spanning_tree
+        start, end = map(datetime.fromisoformat, (first.last_change_from_utc, first.last_change_utc))
+        self.assertAlmostEqual((end - start).total_seconds(), 3660, delta=60)  # "3d23h" can be up to an hour more
+        self.assertEqual((first.root_port, first.topology_changes, first.last_change_port, first.blocked_ports),
+                         ("GigabitEthernet0/1", 12, "GigabitEthernet0/1", ["GigabitEthernet0/2"]))
+        self.assertEqual((second.root, second.inconsistent_ports), ("this switch", ["GigabitEthernet0/3"]))
+        self.assertIn("PoE problem on Gi0/3: faulty", d.errors)
+
     def test_notes_about_legacy_ssh_and_lldp(self):
         errors = " | ".join(self.device.errors)
-        self.assertIn("older SHA-1 SSH algorithms (diffie-hellman-group1-sha1, ssh-rsa host key)", errors)
-        self.assertIn("LLDP is not enabled", errors)
+        notices = " | ".join(self.device.notices)
+        self.assertIn("older SHA-1 SSH algorithms (diffie-hellman-group1-sha1, ssh-rsa host key)", notices)
+        self.assertIn("LLDP is not enabled", notices)
+        self.assertNotIn("LLDP", errors)
         self.assertNotIn("show mac address-table", errors)  # the fallback worked, so no error
 
 
