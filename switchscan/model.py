@@ -225,6 +225,7 @@ class Topology:
     answered: dict[str, str] | None = None  # MAC -> IP of what answered when IPs were looked up; None = not looked up
     # Devices that answered but are on no switch's list now, with the last port a saved scan has for them ("" = none)
     quiet: list[Endpoint] = field(default_factory=list)
+    names: dict[str, str] = field(default_factory=dict)  # MAC -> the user's name for the device; see names.py
     already_left: list[str] = field(default_factory=list)  # MACs reported as gone that a switch still lists
     last_ips: dict[str, str] | None = None  # MAC -> its last known IP in those scans; None = not looked up
     # What the scan did, line by line; saved as scan.log (not in the topology JSON)
@@ -265,6 +266,7 @@ class Topology:
                 seen_before=dict(data.get("seen_before", {})),
                 answered=answered,
                 quiet=[Endpoint(**e) for e in data.get("quiet", [])],
+                names=dict(data.get("names", {})),
                 already_left=list(data.get("already_left", [])),
                 last_ips=None if data.get("last_ips") is None else dict(data["last_ips"]),
                 scanned_at=str(data.get("scanned_at", "")),

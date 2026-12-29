@@ -15,6 +15,7 @@ from typing import Iterable, Iterator
 from .hardware import is_fault, is_healthy, is_poe_fault
 from .health import COUNTERS
 from .model import Change, Device, Endpoint, Interface, Topology
+from .names import put_names
 from .topology import locate_endpoints
 from .util import natural_key, norm_hostname, norm_ifname
 from .watch import UPLINK, label
@@ -119,6 +120,19 @@ def _aliases(topo: Topology) -> dict[str, str]:
     return {k.lower(): d.id for d in topo.devices for k in (d.chassis_id, norm_hostname(d.sys_name)) if k}
 
 
+def known_devices(topo: Topology | None, names: dict[str, str]) -> list[tuple[str, str, str, str]]:
+    """Name, MAC, IP and place of every device in a scan, by place, then named ones it doesn't have."""
+    rows = []
+    if topo:
+        labels = {(d.id, norm_ifname(i.name)): label(i) for d in topo.devices for i in d.interfaces}
+        for e in _locate(topo).values():
+            place = f"{e.switch} {labels.get((e.switch, norm_ifname(e.port)), e.port)}" if e.switch else ""
+            rows.append((names.get(e.mac, ""), e.mac, e.ip or (topo.last_ips or {}).get(e.mac, ""), place))
+    found = {row[1] for row in rows}
+    return sorted(rows, key=lambda r: (not r[3], natural_key(r[3]), r[1])) + \
+        [(name, mac, "", "") for mac, name in names.items() if mac not in found]
+
+
 def _find_quiet(topo: Topology, places: dict[str, Endpoint]) -> list[Endpoint]:
     """Devices that answered but are on no switch's list: silent for 5 minutes, or on Wi-Fi and never heard."""
     listed = {m.mac for d in topo.devices for m in d.mac_table}
@@ -154,6 +168,10 @@ def _keep_uplinks(old: Topology, new: Topology) -> None:
 
 
 def summary_lines(topo: Topology) -> list[str]:
+    return [put_names(line, topo.names) for line in _summary(topo)]
+
+
+def _summary(topo: Topology) -> list[str]:
     quiet = [f"{len(topo.quiet)} device(s) answered, but aren't on a switch's list right now:",
              *(f"  {q}" for q in quiet_sentences(topo))] if topo.quiet else []
     if not topo.compared_with:

@@ -213,6 +213,7 @@ Other useful options:
 - `--no-health` skips temperature, PoE, spanning tree and inventory.
 - `--find-ips` finds the IPs of devices the switches only know by MAC address. See
   [Finding IP addresses](#finding-ip-addresses).
+- `--names FILE` uses your own names for devices. See [Device names](#device-names).
 - `--must-be-up 4,12` warns when those ports are down. See [What changed](#what-changed).
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
@@ -255,6 +256,22 @@ although Cisco logs them as errors. Only a port that should always be up going d
 
 Only things both scans read are compared. To keep comparing the same network, keep using the same scan
 name. The comparison reads the earlier `topology.json`, so `--format` must include `json`.
+
+## Device names
+
+Press **Device names** on the Changes, Ports or MAC table tab (or **File > Device names**) to give devices names, so that reports say "PS5
+(28:40:dd:17:24:9c, 192.168.68.65) left" instead of only the MAC address. Names also show in the port,
+MAC and end device tables, on the map, and in the CSV and HTML files. Files that were already saved keep
+the names they had.
+
+They are kept in `%APPDATA%\switchscan\device_names.txt`, one per line, which you can also edit yourself:
+
+```
+28:40:dd:17:24:9c = PS5
+```
+
+The command line uses the same file, or another one with `--names FILE`. A phone or tablet that changes
+its randomised address needs its name again.
 
 ## Finding IP addresses
 
@@ -386,6 +403,7 @@ python -m unittest discover -s tests -v
   `ssh-rsa`, plus IOS 12.x commands and no LLDP. It runs the full SSH collection against it.
 - `test_ssh_crawl`: crawling a mixed Cisco IOS / NX-OS / Arista network over SSH with one login,
   including skipped vendors, failed logins and crawl limits.
+- `test_names`: your own names for devices.
 - `test_compare`: comparing scans, and looking up IP addresses.
 - `test_health`: port error counters and log messages from IOS, NX-OS and EOS, and the saved files.
 - `test_gui`: the Windows app: form checks, background scans and stopping them, saved scans, the map

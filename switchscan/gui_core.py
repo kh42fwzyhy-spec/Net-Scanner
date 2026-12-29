@@ -10,7 +10,6 @@ import asyncio
 import ipaddress
 import json
 import math
-import os
 import queue
 import re
 import sys
@@ -19,8 +18,9 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .classify import AP, HOST, INFRA, PHONE, classify
-from .compare import compare_with, compare_with_previous, load_topology, summary_lines  # noqa: F401 (used by gui)
+from .compare import compare_with, compare_with_previous, known_devices, load_topology, summary_lines  # noqa: F401 (used by gui)
 from .model import Node, Topology
+from .names import clean, config_dir, load_names, save_names, set_names  # noqa: F401 (used by gui)
 from .report import HEALTH_TABLES, change_sentences, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import SnmpCredentials
@@ -83,8 +83,7 @@ class Secrets:
 
 
 def settings_path() -> Path:
-    base = os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(base) / "switchscan" / "settings.json"
+    return config_dir() / "settings.json"
 
 
 def load_settings(path: Path | None = None) -> FormSettings:
@@ -265,6 +264,7 @@ class ScanJob:
 def save_run(topo: Topology, out_base: Path, name: str = "") -> Path:
     """Save a scan the way the command line does: ``out_base/<name>/<date_time>/``."""
     out_dir = run_folder(out_base, name or topo.devices[0].id)
+    set_names(topo, load_names())
     compare_with_previous(topo, out_dir)
     write_reports(topo, out_dir)
     write_switch_folders(topo, out_dir)
@@ -277,17 +277,17 @@ TABLES: dict[str, list[str]] = {
     "Changes": ["Switch", "Level", "Kind", "What changed"],
     "Switches": ["Switch", "Address", "Ports up", "Ports", "Neighbors", "MACs", "VLANs", "Uptime",
                  "Serial number", "Location", "Description"],
-    "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
+    "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "Duplex", "VLAN", "Neighbor", "Devices", "MACs", "IPs"],
     "Port errors": ["Switch", "Port", "Description", "Status", "Err-disabled", "Input errors", "CRC",
                     "Output errors", "Input discards", "Output discards"],
     "Switch logs": ["Switch", "Time", "Severity", "Code", "Port", "Message", "Switch's own time", "Notes"],
     **{title: ["Switch", *columns] for title, (_, columns, _) in HEALTH_TABLES.items()},
     "Links": ["Device A", "Port A", "Device B", "Port B", "Seen by"],
     "Neighbors": ["Switch", "Port", "Protocol", "Neighbor", "Neighbor port", "Address", "Platform", "Capabilities"],
-    "MAC table": ["Switch", "Port", "VLAN", "MAC", "IP", "Status"],
+    "MAC table": ["Switch", "Port", "VLAN", "Name", "MAC", "IP", "Status"],
     "ARP": ["Switch", "IP", "MAC", "Interface"],
     "VLANs": ["Switch", "VLAN", "Name"],
-    "End devices": ["MAC", "IP", "VLAN", "Switch", "Port", "Location", "Behind"],
+    "End devices": ["Name", "MAC", "IP", "VLAN", "Switch", "Port", "Location", "Behind"],
     "Problems": ["Switch", "Type", "Message"],
 }
 
@@ -313,7 +313,8 @@ def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
                 for d in devs]
     elif table == "Ports":
         rows = [(d.id, p["port"], p["description"], p["admin"], p["oper"], p["speed_mbps"],
-                 p["duplex"], p["vlan"], p["neighbors"], p["mac_count"], p["ips"]) for d in devs for p in port_summary(d)]
+                 p["duplex"], p["vlan"], p["neighbors"], p["devices"], p["mac_count"], p["ips"])
+                for d in devs for p in port_summary(d, topo.names)]
     elif table == "Port errors":
         rows = [(d.id, *r) for d in devs for r in port_error_rows(d)]
     elif table == "Switch logs":
@@ -327,13 +328,13 @@ def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
                  n.remote_mgmt_ip, _first_line(n.remote_platform or n.remote_description),
                  ", ".join(n.capabilities)) for d in devs for n in d.neighbors]
     elif table == "MAC table":
-        rows = [(d.id, m.port, m.vlan, m.mac, m.ip, m.status) for d in devs for m in d.mac_table]
+        rows = [(d.id, m.port, m.vlan, topo.names.get(m.mac), m.mac, m.ip, m.status) for d in devs for m in d.mac_table]
     elif table == "ARP":
         rows = [(d.id, a.ip, a.mac, a.interface) for d in devs for a in d.arp]
     elif table == "VLANs":
         rows = [(d.id, v.id, v.name) for d in devs for v in d.vlans]
     elif table == "End devices":
-        rows = [(e.mac, e.ip, e.vlan, e.switch, e.port, "on this port" if e.edge else "beyond scan", e.neighbor)
+        rows = [(topo.names.get(e.mac), e.mac, e.ip, e.vlan, e.switch, e.port, "on this port" if e.edge else "beyond scan", e.neighbor)
                 for e in topo.endpoints]
     elif table == "Problems":
         rows = []

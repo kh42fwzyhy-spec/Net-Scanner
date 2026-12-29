@@ -14,6 +14,7 @@ from .compare import local_range, local_time, quiet_rows, quiet_sentences, sente
 from .health import check_summary, port_errors, shown_severity
 from .logtime import display, note
 from .model import Topology
+from .names import put_names
 from .util import natural_key, norm_hostname, norm_ifname
 
 FORMATS = ("json", "csv", "dot", "html")
@@ -51,14 +52,18 @@ def _write_csv(path: Path, header: list[str], rows) -> Path:
     return path
 
 
-def port_summary(device) -> list[dict]:
-    """One row per interface: status, VLAN, neighbor and learned MACs."""
+def port_summary(device, names: dict[str, str] | None = None) -> list[dict]:
+    """One row per interface: status, VLAN, neighbor and learned MACs, with the user's names for them."""
     # Commands write the same port as "Gi0/11" or "GigabitEthernet0/11", so it is looked up by norm_ifname
     macs = Counter(norm_ifname(m.port) for m in device.mac_table)
     ips: dict[str, dict[str, None]] = {}  # port -> its IPs, each once though a MAC can be in several VLANs
     for m in device.mac_table:
         if m.ip:
             ips.setdefault(norm_ifname(m.port), {})[m.ip] = None
+    named: dict[str, set[str]] = {}
+    for m in device.mac_table:
+        if names and m.mac in names:
+            named.setdefault(norm_ifname(m.port), set()).add(names[m.mac])
     neigh: dict[str, dict[str, str]] = {}
     for n in device.neighbors:
         name = n.remote_name or n.remote_chassis_id
@@ -73,6 +78,7 @@ def port_summary(device) -> list[dict]:
             "admin": i.admin_status, "oper": i.oper_status, "speed_mbps": i.speed_mbps, "duplex": i.duplex,
             "vlan": i.vlan, "neighbors": "; ".join(neigh.get(port, {}).values()),
             "mac_count": macs[port], "ips": ", ".join(sorted(ips.get(port, {}), key=natural_key)),
+            "devices": ", ".join(sorted(named.get(port, ()), key=natural_key)),
         })
     return rows
 
@@ -100,16 +106,17 @@ CHANGE_COLUMNS = ["level", "kind", "item", "change", "before", "after", "details
 def change_rows(topo: Topology) -> list[list]:
     if topo.compared_with and not topo.changes:
         return [["", "info", "", "", f"no changes since the scan of {local_time(topo.compared_with)}", "", "", ""]]
-    return [[c.switch, c.level, c.kind, c.item, c.change, c.before, c.after, c.details] for c in topo.changes]
+    return [[c.switch, c.level, c.kind, *(put_names(text, topo.names) for text in (c.item, c.change, c.before, c.after, c.details))]
+            for c in topo.changes]
 
 
 def change_sentences(topo: Topology) -> list[list]:
     """The changes as people read them, for the app and the HTML report, then the devices that only answered."""
-    quiet = [[row[2], "info", "Quiet", f"Answers, but not on a switch now: {text}"]
+    quiet = [[row[2], "info", "Quiet", put_names(f"Answers, but not on a switch now: {text}", topo.names)]
              for row, text in zip(quiet_rows(topo), quiet_sentences(topo))]
     if not topo.changes:
         return [[*row[:3], row[4]] for row in change_rows(topo)] + quiet
-    return [[c.switch, c.level, c.kind, sentence(c)] for c in topo.changes] + quiet
+    return [[c.switch, c.level, c.kind, put_names(sentence(c), topo.names)] for c in topo.changes] + quiet
 
 
 HEALTH_TABLES = {  # title -> (file name, columns, rows of one device); read over SSH only
@@ -144,15 +151,15 @@ def _write_health(out_dir: Path, devices, with_device: bool) -> list[Path]:
 
 def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
     endpoints = [
-        _write_csv(out_dir / "endpoints.csv", ["mac", "ip", "vlan", "switch", "port", "edge_port", "behind"],
-                   ([e.mac, e.ip, e.vlan, e.switch, e.port, "yes" if e.edge else "no", e.neighbor]
+        _write_csv(out_dir / "endpoints.csv", ["mac", "ip", "vlan", "switch", "port", "edge_port", "behind", "name"],
+                   ([e.mac, e.ip, e.vlan, e.switch, e.port, "yes" if e.edge else "no", e.neighbor, topo.names.get(e.mac, "")]
                     for e in topo.endpoints)),
     ] if topo.include_hosts else []
     if topo.compared_with:
         endpoints.append(_write_csv(out_dir / "changes.csv", ["device", *CHANGE_COLUMNS], change_rows(topo)))
     if topo.quiet:
-        endpoints.append(_write_csv(out_dir / "quiet_devices.csv", ["mac", "ip", "last_device", "last_port", "notes"],
-                                    quiet_rows(topo)))
+        endpoints.append(_write_csv(out_dir / "quiet_devices.csv", ["mac", "ip", "last_device", "last_port", "notes", "name"],
+                                    ([*row, topo.names.get(row[0], "")] for row in quiet_rows(topo))))
     return endpoints + _write_health(out_dir, topo.devices, True) + [
         _write_csv(out_dir / "links.csv", ["device_a", "port_a", "device_b", "port_b", "protocols"],
                    ([l.a, l.a_port, l.b, l.b_port, "+".join(l.protocols)] for l in topo.links)),
@@ -162,14 +169,14 @@ def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
                    ([d.id, n.protocol, n.local_port, n.remote_name, n.remote_port, n.remote_mgmt_ip,
                      n.remote_chassis_id, n.remote_platform, ",".join(n.capabilities)]
                     for d in topo.devices for n in d.neighbors)),
-        _write_csv(out_dir / "mac_table.csv", ["device", "port", "vlan", "mac", "ip", "status"],
-                   ([d.id, m.port, m.vlan, m.mac, m.ip, m.status] for d in topo.devices for m in d.mac_table)),
+        _write_csv(out_dir / "mac_table.csv", ["device", "port", "vlan", "mac", "ip", "status", "name"],
+                   ([d.id, m.port, m.vlan, m.mac, m.ip, m.status, topo.names.get(m.mac, "")] for d in topo.devices for m in d.mac_table)),
         _write_csv(out_dir / "arp.csv", ["device", "ip", "mac", "interface"],
                    ([d.id, a.ip, a.mac, a.interface] for d in topo.devices for a in d.arp)),
         _write_csv(out_dir / "ports.csv",
                    ["device", "port", "description", "type", "admin", "oper", "speed_mbps", "duplex", "vlan",
-                    "neighbors", "mac_count", "ips"],
-                   ([d.id, *r.values()] for d in topo.devices for r in port_summary(d))),
+                    "neighbors", "mac_count", "ips", "device_names"],
+                   ([d.id, *r.values()] for d in topo.devices for r in port_summary(d, topo.names))),
         _write_csv(out_dir / "port_errors.csv", ["device", *PORT_ERROR_COLUMNS],
                    ([d.id, *r] for d in topo.devices for r in port_error_rows(d))),
         _write_csv(out_dir / "switch_logs.csv", ["device", *LOG_COLUMNS],
@@ -227,8 +234,8 @@ def write_switch_folders(topo: Topology, out_dir: Path) -> list[Path]:
         written += [
             _write_csv(sw / "ports.csv",
                        ["port", "description", "type", "admin", "oper", "speed_mbps", "duplex", "vlan",
-                        "neighbors", "mac_count", "ips"],
-                       (r.values() for r in port_summary(d))),
+                        "neighbors", "mac_count", "ips", "device_names"],
+                       (r.values() for r in port_summary(d, topo.names))),
             _write_csv(sw / "interfaces.csv",
                        ["ifindex", "name", "description", "alias", "type", "speed_mbps", "admin", "oper",
                         "mac", "vlan", "duplex"],
@@ -240,8 +247,8 @@ def write_switch_folders(topo: Topology, out_dir: Path) -> list[Path]:
                        ([n.protocol, n.local_port, n.remote_name, n.remote_port, n.remote_port_description,
                          n.remote_mgmt_ip, n.remote_chassis_id, n.remote_platform, ",".join(n.capabilities)]
                         for n in d.neighbors)),
-            _write_csv(sw / "mac_table.csv", ["port", "vlan", "mac", "ip", "status"],
-                       ([m.port, m.vlan, m.mac, m.ip, m.status] for m in d.mac_table)),
+            _write_csv(sw / "mac_table.csv", ["port", "vlan", "mac", "ip", "status", "name"],
+                       ([m.port, m.vlan, m.mac, m.ip, m.status, topo.names.get(m.mac, "")] for m in d.mac_table)),
             _write_csv(sw / "arp.csv", ["ip", "mac", "interface"],
                        ([a.ip, a.mac, a.interface] for a in d.arp)),
             _write_csv(sw / "vlans.csv", ["vlan", "name"], ([v.id, v.name] for v in d.vlans)),
@@ -281,7 +288,7 @@ def to_dot(topo: Topology) -> str:
 def to_html(topo: Topology) -> str:
     data = topo.to_dict()
     for d, dev in zip(data["devices"], topo.devices):
-        d["ports"] = port_summary(dev)
+        d["ports"] = port_summary(dev, topo.names)
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
         d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
@@ -594,24 +601,24 @@ function select(n) {
 
 // ---- tables ----------------------------------------------------------
 const TABS = {
-  Ports: d => [["Port", "Description", "Status", "Speed", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
+  Ports: d => [["Port", "Description", "Status", "Speed", "Duplex", "VLAN", "Neighbor", "Devices", "MACs", "IPs"],
     d.ports.map(p => [p.port, p.description,
       {html: `<span class="${p.oper === "up" ? "up" : "down"}">${esc(p.admin === "down" ? "disabled" : p.oper)}</span>`, v: p.oper},
       p.speed_mbps ? (p.speed_mbps >= 1000 ? p.speed_mbps / 1000 + "G" : p.speed_mbps + "M") : "",
-      p.duplex, p.vlan, p.neighbors, p.mac_count, p.ips])],
+      p.duplex, p.vlan, p.neighbors, p.devices, p.mac_count, p.ips])],
   "Port errors": d => [["Port", "Description", "Status", "Err-disabled", "Input errors", "CRC", "Output errors",
     "Input discards", "Output discards"], d.port_errors],
   "Switch log": d => [["Time", "Severity", "Code", "Port", "Message", "Switch's own time", "Notes"], d.log_rows],
   Neighbors: d => [["Local port", "Protocol", "Remote name", "Remote port", "Mgmt IP", "Chassis ID", "Platform", "Capabilities"],
     d.neighbors.map(n => [n.local_port, n.protocol, n.remote_name, n.remote_port, n.remote_mgmt_ip,
       {mono: n.remote_chassis_id}, n.remote_platform || (n.remote_description || "").split("\n")[0].slice(0, 60), n.capabilities.join(", ")])],
-  "MAC table": d => [["Port", "VLAN", "MAC", "IP", "Status"],
-    d.mac_table.map(m => [m.port, m.vlan, {mono: m.mac}, m.ip, m.status])],
+  "MAC table": d => [["Port", "VLAN", "Name", "MAC", "IP", "Status"],
+    d.mac_table.map(m => [m.port, m.vlan, DATA.names[m.mac] || "", {mono: m.mac}, m.ip, m.status])],
   ARP: d => [["IP", "MAC", "Interface"], d.arp.map(a => [a.ip, {mono: a.mac}, a.interface])],
   VLANs: d => [["VLAN", "Name", "Access ports"], d.vlans.map(v => [v.id, v.name,
     d.interfaces.filter(i => i.vlan === v.id).map(i => i.name).join(", ")])],
-  "Host computers": () => [["Switch", "Port", "VLAN", "MAC", "IP", "Behind", "Location"],
-    DATA.endpoints.map(e => [e.switch, e.port, e.vlan, {mono: e.mac}, e.ip, e.neighbor,
+  "Host computers": () => [["Switch", "Port", "VLAN", "Name", "MAC", "IP", "Behind", "Location"],
+    DATA.endpoints.map(e => [e.switch, e.port, e.vlan, DATA.names[e.mac] || "", {mono: e.mac}, e.ip, e.neighbor,
       e.edge ? "access port" : "uplink only (beyond scan)"])],
   Links: () => [["Device A", "Port A", "Device B", "Port B", "Learned via"],
     DATA.links.map(l => [l.a, l.a_port, l.b, l.b_port, l.protocols.join(" + ")])],

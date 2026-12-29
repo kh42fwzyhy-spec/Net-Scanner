@@ -23,14 +23,19 @@ from .gui_core import (
     ScanResult,
     Secrets,
     build_options,
+    clean,
     compare_with,
     demo_options,
     layout,
+    known_devices,
+    load_names,
     load_settings,
     load_topology,
     node_category,
     parse_hosts,
+    save_names,
     save_settings,
+    set_names,
     sort_key,
     table_rows,
 )
@@ -89,7 +94,7 @@ class Table(ttk.Frame):
         self._sort: tuple[int, bool] | None = None
         self._pending = None
 
-        bar = ttk.Frame(self, padding=(px(6), px(6)))
+        self.bar = bar = ttk.Frame(self, padding=(px(6), px(6)))
         bar.pack(fill="x")
         ttk.Label(bar, text="Filter").pack(side="left", padx=(0, px(6)))
         self.filter = tk.StringVar()
@@ -359,6 +364,86 @@ def _shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+class NamesWindow(tk.Toplevel):
+    """Give devices names. ``on_save`` gets the changed ones, with "" for a name that was removed."""
+
+    COLUMNS = ("Name", "MAC", "IP", "Port")
+
+    def __init__(self, parent, px, devices: list[tuple[str, str, str, str]], on_save):
+        super().__init__(parent)
+        self.title("Device names")
+        self.transient(parent)
+        self.changed: dict[str, str] = {}
+        self._saved = {mac: name for name, mac, _, _ in devices}
+        self._on_save = on_save
+        body = ttk.Frame(self, padding=px(12))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Pick a device, type its name and press Enter. Clear a name to remove it.\n"
+                             "Names show in this app now, and in the files of every scan from now on.").pack(anchor="w")
+        # Packed from the bottom first, so that a small window shrinks the list rather than the buttons
+        buttons = ttk.Frame(body)
+        buttons.pack(side="bottom", fill="x", pady=(px(10), 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Save", command=self.save).pack(side="right", padx=px(6))
+        row = ttk.Frame(body)
+        row.pack(side="bottom", fill="x", pady=(px(8), 0))
+        ttk.Label(row, text="Name").pack(side="left", padx=(0, px(6)))
+        self.name = ttk.Entry(row)
+        self.name.pack(side="left", fill="x", expand=True)
+        self.name.bind("<Return>", lambda _e: self.apply(move=True))
+        table = ttk.Frame(body)
+        table.pack(fill="both", expand=True, pady=(px(8), 0))
+        self.tree = ttk.Treeview(table, columns=self.COLUMNS, show="headings", selectmode="browse", height=16)
+        ys = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ys.set)
+        ys.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        for column, width in zip(self.COLUMNS, (190, 150, 120, 280)):
+            self.tree.heading(column, text=column, anchor="w")
+            self.tree.column(column, width=px(width))
+        for device in devices:
+            self.tree.insert("", "end", iid=device[1], values=device)
+        self._current = ""
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._select())
+        self.bind("<Escape>", lambda _e: self.destroy())
+        if devices:
+            self.tree.selection_set(devices[0][1])
+            self._select()  # the event only comes later
+            self.name.focus_set()
+        self.grab_set()
+
+    def _select(self) -> None:
+        selected = (self.tree.selection() or ("",))[0]
+        if selected == self._current:
+            return
+        self.apply()  # keeps a name that was typed without pressing Enter
+        self._current = selected
+        self.name.delete(0, "end")
+        if self._current:
+            self.name.insert(0, self.tree.set(self._current, "Name"))
+            self.name.selection_range(0, "end")
+
+    def apply(self, move: bool = False) -> None:
+        mac = self._current
+        if not mac:
+            return
+        name = clean(self.name.get())
+        self.tree.set(mac, "Name", name)
+        if name != self._saved[mac]:
+            self.changed[mac] = name
+        else:
+            self.changed.pop(mac, None)
+        if move and (following := self.tree.next(mac)):
+            self.tree.selection_set(following)
+            self._select()
+            self.tree.see(following)
+
+    def save(self) -> None:
+        self.apply()
+        if self._on_save(self.changed):
+            self.destroy()
+
+
 class App:
     def __init__(self, root: tk.Tk, settings: FormSettings | None = None):
         self.root = root
@@ -402,6 +487,7 @@ class App:
         self.file_menu = tk.Menu(bar)
         self.file_menu.add_command(label="Open saved scan…", accelerator="Ctrl+O", command=self.open_saved)
         self.file_menu.add_command(label="Compare with another scan…", command=self.compare_saved)
+        self.file_menu.add_command(label="Device names…", command=self.edit_names)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Exit", command=self.close)
         help_menu = tk.Menu(bar)
@@ -589,6 +675,8 @@ class App:
                 self.tabs.add(self.health, text="Health")
             self.tables[name] = Table(book, columns, px)
             book.add(self.tables[name], text=name)
+        for name in ("Changes", "Ports", "MAC table", "End devices"):
+            ttk.Button(self.tables[name].bar, text="Device names", command=self.edit_names).pack(side="right")
         for name in HEALTH_TABS[1:]:
             self.tables[name].empty_text = "nothing read (needs an SSH scan of a Cisco switch)"
         log_frame = ttk.Frame(self.tabs)
@@ -788,6 +876,22 @@ class App:
         if chosen:
             self.load_saved(Path(chosen))
 
+    def edit_names(self) -> NamesWindow:
+        names = (self.topo.names if self.topo else {}) | load_names()
+        return NamesWindow(self.root, self.px, known_devices(self.topo, names), self.save_names)
+
+    def save_names(self, changed: dict[str, str]) -> bool:
+        try:
+            save_names(load_names() | changed)
+        except OSError as exc:
+            messagebox.showerror("Could not save the names", str(exc))
+            return False
+        if self.topo and changed:
+            names = self.topo.names | changed
+            set_names(self.topo, {mac: name for mac, name in names.items() if name})
+            self._show(self.topo, self.out_dir)
+        return True
+
     def compare_saved(self) -> None:
         """Redo the Changes tab against a scan of the user's choice. The saved files stay as they are."""
         if self.job or not self.topo:
@@ -816,6 +920,7 @@ class App:
     def load_saved(self, path: Path) -> None:
         try:
             topo = load_topology(path)
+            set_names(topo, topo.names | load_names())
             self._show(topo, path.parent)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Could not open the scan", f"{path}\n\n{exc}")

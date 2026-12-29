@@ -190,6 +190,9 @@ class WindowTest(unittest.TestCase):
         self.gui = gui
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        config = mock.patch("switchscan.names.config_dir", return_value=Path(self.tmp.name) / "config")
+        config.start()
+        self.addCleanup(config.stop)
         self.app = gui.App(self.root, core.FormSettings(out_dir=self.tmp.name))
 
     def wait(self):
@@ -213,6 +216,41 @@ class WindowTest(unittest.TestCase):
         ports.tree.selection_set("0")
         ports.copy()
         self.assertEqual(self.root.clipboard_get().splitlines()[1].split("\t")[0], "core-sw1")
+
+    def test_device_names(self):
+        self.app.edit_names().destroy()  # works before there is a scan
+        self.app.start_demo()
+        self.wait()
+        window = self.app.edit_names()
+        first, second, third = window.tree.get_children()[:3]
+        window.name.insert(0, "  Steam   Deck ")
+        window.apply(move=True)
+        self.root.update()
+        self.assertEqual(window.tree.selection(), (second,))
+        window.name.insert(0, "NAS")  # without Enter, then on to another one
+        window.tree.selection_set(third)
+        self.root.update()
+        window.save()
+        self.assertFalse(window.winfo_exists())
+        file = Path(self.tmp.name) / "config" / "device_names.txt"
+        self.assertEqual(file.read_text(encoding="utf-8").splitlines()[1:], [f"{first} = Steam Deck", f"{second} = NAS"])
+        rows = core.table_rows(self.app.topo, "MAC table")
+        self.assertEqual({r[3] for r in rows if r[4] == first}, {"Steam Deck"})
+
+        window = self.app.edit_names()
+        window.name.delete(0, "end")  # the first one is selected
+        window.save()
+        self.assertNotIn(first, file.read_text(encoding="utf-8"))
+        self.assertEqual(self.app.topo.names, {second: "NAS"})
+
+        window = self.app.edit_names()
+        window.name.insert(0, "x")
+        with mock.patch.object(self.gui, "save_names", side_effect=OSError("read-only")), \
+                mock.patch.object(self.gui.messagebox, "showerror") as error:
+            window.save()
+        error.assert_called_once()
+        self.assertTrue(window.winfo_exists())  # nothing typed is lost
+        window.destroy()
 
     def test_form_errors_and_secrets_are_not_saved(self):
         with mock.patch.object(self.gui.messagebox, "showwarning") as warn:
