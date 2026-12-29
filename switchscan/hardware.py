@@ -7,6 +7,7 @@ because the layout differs between Catalyst models.
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 
 from .model import Device, InventoryItem, PoePort, Reading, StpInstance
 
@@ -19,6 +20,15 @@ def parse_uptime(text: str) -> int | None:
     units = {"year": 365 * 86400, "week": 7 * 86400, "day": 86400, "hour": 3600, "minute": 60, "second": 1}
     parts = re.findall(r"(\d+) (year|week|day|hour|minute|second)", text)
     return sum(int(n) * units[unit] for n, unit in parts) if parts else None
+
+
+def parse_age(text: str) -> timedelta | None:
+    """"3d23h", "1w2d", "1y5w" or "00:12:34", as Cisco shows how long ago something happened."""
+    if m := re.fullmatch(r"(\d+):(\d\d):(\d\d)", text):
+        return timedelta(hours=int(m[1]), minutes=int(m[2]), seconds=int(m[3]))
+    days = {"y": 365, "w": 7, "d": 1, "h": 1 / 24}
+    parts = re.findall(r"(\d+)([ywdh])", text)
+    return timedelta(days=sum(int(n) * days[u] for n, u in parts)) if parts else None
 
 
 def parse_environment(text: str) -> list[Reading]:
@@ -36,9 +46,13 @@ def parse_environment(text: str) -> list[Reading]:
         if m := re.match(r"SWITCH:? +(\d+)$", line, re.I):
             switch = m[1]
         elif m := re.match(r"(.*?)\s*Temperature Value *: *(-?\d+) Degree", line, re.I):
-            temperature = add(f"{m[1]} temperature".strip().capitalize(), f"{m[2]} °C", "")
+            if not m[1] and out and not out[-1].reading and out[-1].item.lower().endswith("temperature"):
+                temperature = out[-1]  # "TEMPERATURE is OK" on the line before is the same sensor
+                temperature.reading = f"{m[2]} °C"
+            else:
+                temperature = add(f"{m[1]} temperature".strip().capitalize(), f"{m[2]} °C", "")
         elif temperature and (m := re.match(r"Temperature State *: *(\S+)", line, re.I)):
-            temperature.status = m[1]
+            temperature.status = f"{temperature.status}, {m[1]}" if temperature.status else m[1]
         elif temperature and (m := re.match(r"(Yellow|Red) Threshold *: *(-?\d+)", line, re.I)):
             temperature.reading += f", {m[1].lower()} at {m[2]} °C"
         elif m := re.match(r"(\d+)\s+(\d+)\s+(\d+)\s+(\S+)(?:\s+\S.*)?$", line):  # fan table

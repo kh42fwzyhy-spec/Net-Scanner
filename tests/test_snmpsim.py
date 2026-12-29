@@ -50,6 +50,8 @@ def _comparable(device) -> dict:
     d = asdict(device)
     d.pop("host")
     d.pop("errors")
+    for entry in d["log"]:
+        entry.pop("utc")  # worked out from the time of the scan
     return d
 
 

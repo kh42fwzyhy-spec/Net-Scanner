@@ -18,6 +18,7 @@ from .health import check_summary, describe, has_errors, port_errors
 from .model import Device, Neighbor, Topology
 from .snmp import SnmpCredentials, SnmpWalker, Walker
 from .snmp_collect import SnmpCollector
+from .sweep import AUTO, fill_ips, own_subnet, parse_subnets, sweep
 from .topology import build_topology
 from .util import norm_hostname, norm_ifname
 
@@ -47,6 +48,7 @@ class ScanOptions:
     concurrency: int = 8
     collect_macs: bool = True
     collect_logs: bool = True  # read the switches' own log messages
+    sweep: str = ""  # look up IPs: "auto" for this computer's subnet, or subnets; see sweep.py
     collect_health: bool = True  # temperature, PoE, spanning tree and inventory (SSH, Cisco)
     include_hosts: bool = False  # add servers/PCs (LLDP hosts and MAC/ARP endpoints) to the topology
     # Lets demo mode and tests swap in a fake SNMP walker / SSH collector.
@@ -156,6 +158,15 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
             except Exception as exc:  # report and keep going with the others
                 return exc
 
+    # Before the switches are read, so that a scanned router has the answers in its ARP table too
+    looked_up: dict[str, str] = {}
+    if opts.sweep:
+        subnets = [own_subnet(seeds[0])] if opts.sweep == AUTO else parse_subnets(opts.sweep)
+        if subnets == [None]:
+            opts.progress("not looking up IP addresses: this computer isn't on a private IPv4 network")
+        else:
+            looked_up = await sweep(subnets, opts.progress)
+
     # host -> SSH device type ("" = use the one the user chose)
     frontier: dict[str, str] = {h: "" for h in seeds}
     for level in range(max_level + 1):
@@ -221,6 +232,10 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
                 next_frontier[ip] = device_type
         frontier = next_frontier
 
+    fill_ips(devices, looked_up)
+    if looked_up:
+        entries = {m.mac: m.ip for d in devices for m in d.mac_table}
+        opts.progress(f"\n{sum(map(bool, entries.values()))} of {len(entries)} MAC addresses have an IP")
     topo = build_topology(devices, failures, include_hosts=opts.include_hosts)
     for warning in check_duplex(topo):
         opts.progress(f"warning: {warning}")

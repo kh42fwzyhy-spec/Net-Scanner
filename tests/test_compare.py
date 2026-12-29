@@ -1,0 +1,205 @@
+"""Comparing scans, and looking up IP addresses.
+
+    python -m unittest tests.test_compare -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from switchscan import sweep
+from switchscan.compare import compare, compare_with, describe, previous_scan
+from switchscan.demo import demo_walker_factory
+from switchscan.hardware import parse_age, parse_environment
+from switchscan.model import Device, Interface, InventoryItem, MacEntry, Neighbor, PoePort, Reading, StpInstance, Topology
+from switchscan.report import change_rows, to_dot, write_reports, write_switch_folders
+from switchscan.scanner import UNLIMITED, ScanOptions, scan
+
+
+def network() -> Topology:
+    ports = [Interface(None, f"Gi0/{i}", alias=f"desk {i}", oper_status="up", duplex="full (auto)", in_errors=5)
+             for i in range(1, 5)]
+    d = Device("10.0.0.2", "ssh", sys_name="sw1", sys_descr="IOS 15.2", uptime_seconds=100_000, interfaces=ports,
+               neighbors=[Neighbor("CDP", "GigabitEthernet0/1", "core.corp.local", "Te1/1", capabilities=["switch"])],
+               mac_table=[MacEntry("00:11:22:00:00:01", "Gi0/2", ip="10.0.0.21"), MacEntry("00:11:22:00:00:02", "Gi0/3"),
+                          MacEntry("00:11:22:00:00:99", "Gi0/1")],
+               environment=[Reading("Fan", "", "OK")], poe=[PoePort("Gi0/2", "auto", "on", 4.0)],
+               spanning_tree=[StpInstance("VLAN0001", root="this switch", topology_changes=3)],
+               inventory=[InventoryItem("1", model="C2960", serial="ABC")])
+    return Topology([d], [], [], scanned_at="2026-12-28T10:00:00+00:00")
+
+
+def later(topo: Topology, hours: int = 1) -> Topology:
+    new = copy.deepcopy(topo)
+    new.scanned_at = (datetime.fromisoformat(topo.scanned_at) + timedelta(hours=hours)).isoformat()
+    for d in new.devices:
+        d.uptime_seconds += hours * 3600
+    return new
+
+
+class CompareTest(unittest.TestCase):
+    def setUp(self):
+        self.old = network()
+        self.new = later(self.old)
+        self.sw = self.new.devices[0]
+
+    def changes(self) -> list[str]:
+        return [describe(c).removeprefix("sw1: ") for c in compare(self.old, self.new)]
+
+    def test_nothing_changed(self):
+        self.assertEqual(self.changes(), [])
+
+    def test_ports_and_errors(self):
+        a, b, c, d = self.sw.interfaces
+        a.oper_status, b.duplex, c.in_errors, d.alias = "down", "half (auto)", 40, ""
+        b.err_disabled = True
+        self.assertEqual(self.changes(), [
+            "Gi0/1 status changed: up -> down", "Gi0/2 duplex changed: full (auto) -> half (auto)",
+            "Gi0/2 is now err-disabled", "Gi0/3 input errors went up: 5 -> 40", "Gi0/4 description removed: desk 4"])
+
+    def test_devices_appear_leave_and_move(self):
+        self.sw.mac_table = [MacEntry("00:11:22:00:00:01", "GigabitEthernet0/4", ip="10.0.0.21"),
+                             MacEntry("da:a1:19:00:00:05", "Gi0/2"), MacEntry("00:11:22:00:00:99", "Gi0/1")]
+        self.assertEqual(self.changes(), [
+            "da:a1:19:00:00:05 (randomised address) appeared: sw1 Gi0/2",
+            "00:11:22:00:00:01 moved: sw1 Gi0/2 (10.0.0.21) -> sw1 GigabitEthernet0/4 (10.0.0.21)",
+            "00:11:22:00:00:02 left: sw1 Gi0/3"])
+
+    def test_health_neighbors_and_restart(self):
+        self.sw.uptime_seconds = 600
+        self.sw.neighbors = []
+        self.sw.environment[0].status = "FAULTY"
+        self.sw.poe[0].oper = "faulty"
+        self.sw.spanning_tree[0].root = "00aa.bbcc.0001 (priority 1)"
+        self.sw.spanning_tree[0].topology_changes = 9  # counts from zero after a restart
+        self.sw.inventory[0].serial = "XYZ"
+        text = "\n".join(self.changes())
+        for expected in ("restarted: up for 0h 10m", "core on Gi0/1 is gone", "Fan status changed: OK -> FAULTY",
+                         "Gi0/2 power changed: on -> faulty", "root changed: this switch ->", "C2960 XYZ was added"):
+            self.assertIn(expected, text)
+        self.assertNotIn("topology changes", text)
+
+    def test_switches_and_failures(self):
+        self.new.devices.append(Device("10.0.0.3", "ssh", sys_name="sw2", mac_table=[MacEntry("00:11:22:00:00:07", "Gi0/1")]))
+        self.assertEqual([describe(c) for c in compare(self.old, self.new)], ["sw2: 10.0.0.3 is new"])
+        self.old, self.new = self.new, self.old
+        self.assertEqual([describe(c) for c in compare(self.old, self.new)], ["sw2: 10.0.0.3 not found this time"])
+        self.new.failures = [{"host": "10.0.0.3", "error": "timed out"}]
+        self.assertEqual([describe(c) for c in compare(self.old, self.new)],
+                         ["sw2: 10.0.0.3 could not be scanned this time: timed out"])
+
+    def test_things_only_one_scan_read_are_not_changes(self):
+        self.sw.mac_table, self.sw.environment, self.sw.poe, self.sw.spanning_tree, self.sw.inventory = [], [], [], [], []
+        self.sw.uptime_seconds = None
+        for i in self.sw.interfaces:
+            i.duplex, i.in_errors = "", None
+        self.assertEqual(self.changes(), [])
+
+    def test_older_split_temperature_rows_and_other_protocol(self):
+        self.old.devices[0].environment = [Reading("Temperature", "", "OK"), Reading("Temperature", "58 °C", "GREEN")]
+        self.sw.environment = [Reading("Temperature", "58 °C", "OK, GREEN")]
+        self.sw.collected_via, self.sw.sys_descr = "snmp", "Cisco IOS Software ..."
+        self.sw.interfaces.append(Interface(99, "Vlan1"))
+        self.sw.interfaces[0].duplex = "full"
+        self.assertEqual(self.changes(), [])
+
+    def test_one_report_per_device_across_switches(self):
+        def demo():
+            return asyncio.run(scan(["10.0.99.1"], ScanOptions(depth=UNLIMITED, walker_factory=demo_walker_factory())))
+        old, new = demo(), demo()
+        self.assertEqual(compare(old, new), [])
+        for d in old.devices:
+            d.mac_table = [m for m in d.mac_table if m.mac != "3c:22:fb:10:00:01"]
+        self.assertEqual([(c.switch, c.change) for c in compare(old, new)], [("access-sw1", "appeared")])
+
+
+class SavedTest(unittest.TestCase):
+    def test_previous_scan_and_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            old, new = network(), later(network())
+            write_reports(old, base / "2026-12-28_10-00-00")
+            (base / "2026-12-28_10-30-00").mkdir()  # an unreadable one in between is passed over
+            (base / "2026-12-28_10-30-00" / "topology.json").write_text("broken")
+            write_reports(network(), base / "2026-12-28_12-00-00")  # later, so not "previous"
+            out = base / "2026-12-28_11-00-00"
+            self.assertIsNone(previous_scan(base / "2026-12-28_09-00-00"))
+
+            compare_with(new, previous_scan(out))
+            self.assertIn("no changes since", change_rows(new)[0][3])
+            new.devices[0].interfaces[0].oper_status = "down"
+            compare_with(new, previous_scan(out))
+            write_reports(new, out)
+            self.assertIn("status changed,up,down", (out / "changes.csv").read_text(encoding="utf-8"))
+            self.assertIn("Gi0/1 status changed: up -> down", (out / "scan.log").read_text(encoding="utf-8"))
+            self.assertEqual(Topology.from_dict(new.to_dict()).changes, new.changes)
+
+    def test_no_repeated_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_reports(network(), Path(tmp))
+            write_switch_folders(network(), Path(tmp))
+            files = list(Path(tmp).rglob("*.csv"))
+            self.assertIn("poe.csv", {f.name for f in files})
+            for f in files:
+                header = f.read_text(encoding="utf-8").splitlines()[0].split(",")
+                self.assertEqual(len(header), len(set(header)), f.name)
+
+    def test_dot_line_break(self):
+        topo = asyncio.run(scan(["10.0.99.1"], ScanOptions(walker_factory=demo_walker_factory())))
+        topo.nodes[0].label = 'a"b\\c'
+        self.assertIn('label="a\\"b\\\\c\\n10.0.99.1"', to_dot(topo))
+
+    def test_ages_and_one_temperature_row(self):
+        self.assertEqual(parse_age("3d23h"), timedelta(days=3, hours=23))
+        self.assertEqual(parse_age("1y2w"), timedelta(days=379))
+        self.assertEqual(parse_age("00:12:34"), timedelta(minutes=12, seconds=34))
+        self.assertIsNone(parse_age("never"))
+        rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 58 Degree Celsius\nTemperature State: GREEN\n")
+        self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK, GREEN")])
+
+
+class SweepTest(unittest.TestCase):
+    def test_subnets(self):
+        self.assertEqual([str(n) for n in sweep.parse_subnets("192.168.1.7/24, 10.0.0.0/25 10.0.0.128/25")],
+                         ["10.0.0.0/24", "192.168.1.0/24"])
+        for bad in ("10.0.0.0/16", "8.8.8.0/24", "nope", "10.0.0.0/33", ""):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                sweep.parse_subnets(bad)
+
+    def test_arp_tables(self):
+        self.assertEqual(sweep.parse_arp_table(
+            "Interface: 192.168.1.5 --- 0x9\n  Internet Address      Physical Address      Type\n"
+            "  192.168.1.1           aa-bb-cc-dd-ee-01     dynamic\n"
+            "  192.168.1.255         ff-ff-ff-ff-ff-ff     static\n"
+            "  224.0.0.22            01-00-5e-00-00-16     static\n"), {"aa:bb:cc:dd:ee:01": {"192.168.1.1"}})
+        self.assertEqual(sweep.parse_arp_table("? (10.0.0.2) at 0:11:22:3:4:5 on en0 ifscope [ethernet]\n"
+                                               "? (10.0.0.3) at (incomplete) on en0\n"), {"00:11:22:03:04:05": {"10.0.0.2"}})
+        self.assertEqual(sweep.parse_arp_table("10.0.0.9  0x1  0x0  00:00:00:00:00:00  *  eth0"), {})
+        sweep.read_arp_table()  # whatever this machine has, it must be readable
+
+    def test_scan_fills_in_missing_ips(self):
+        table = {"00:11:22:33:44:99": {"10.0.5.9", "192.0.2.1"}, "00:aa:00:00:00:01": {f"10.0.5.{i}" for i in range(20, 30)}}
+        device = Device("10.0.5.1", "ssh", sys_name="sw", mac_table=[
+            MacEntry("00:11:22:33:44:99", "Gi0/1"), MacEntry("00:aa:00:00:00:01", "Gi0/2")])
+        opts = ScanOptions(ssh_device_type="cisco_ios", ssh_collector=lambda *_: device, sweep="10.0.5.0/24")
+        with mock.patch.object(sweep, "_send") as send, mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "read_arp_table", return_value=table):
+            topo = asyncio.run(scan(["10.0.5.1"], opts))
+        self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 254)
+        self.assertEqual([m.ip for m in topo.devices[0].mac_table], ["10.0.5.9", ""])  # the second is proxy ARP
+        self.assertIn("1 of 2 MAC addresses have an IP", topo.scan_log[-2])
+
+    def test_nothing_is_sent_unless_asked(self):
+        with mock.patch.object(sweep, "_send") as send:
+            asyncio.run(scan(["10.0.99.1"], ScanOptions(walker_factory=demo_walker_factory())))
+        send.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from .hardware import (
     hardware_warnings,
+    parse_age,
     parse_environment,
     parse_inventory,
     parse_poe,
@@ -181,6 +182,10 @@ def build_device(host: str, parsed: dict, platform: str = "cisco_ios") -> Device
     d.poe, budget = parsed.get("poe", ([], []))
     d.environment += budget
     d.spanning_tree = list(parsed.get("stp", []))
+    for tree in d.spanning_tree:
+        age = parse_age(tree.last_change)
+        if age is not None:
+            tree.last_change_utc = (datetime.now(timezone.utc) - age).isoformat(timespec="minutes")
     d.inventory = list(parsed.get("inventory", []))
     d.errors += hardware_warnings(d)
 

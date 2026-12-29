@@ -35,7 +35,8 @@ The app isn't code-signed, so Windows may object to it:
    simulated network instead.
 2. **Map** shows the topology. Drag to pan, use the wheel to zoom, drag devices to rearrange them,
    click one for details, and double-click a scanned switch to see its ports.
-3. The other tabs list switches, ports, health (port errors, temperature, PoE, spanning tree, inventory), switch logs, links, neighbors, MAC and ARP tables, VLANs, and anything that
+3. **Changes** shows what is different from the last scan. **File > Compare with another scan** picks a
+   different one to compare with. The other tabs list switches, ports, health (port errors, temperature, PoE, spanning tree, inventory), switch logs, links, neighbors, MAC and ARP tables, VLANs, and anything that
    went wrong. Click a heading to sort, type to filter, and press Ctrl+C to copy rows into Excel.
 4. Every scan is saved automatically under `Documents\switchscan` (you can change the folder).
    **Open HTML report** and **Open folder** go to the saved files, and **File > Open saved scan**
@@ -73,6 +74,7 @@ kept.
 | `topology.html` | Interactive diagram plus searchable tables (ports, neighbors, MACs, ARP, VLANs, links, and host computers with `--hosts`). Open it in any browser. It works offline. |
 | `topology.json` | Everything collected, for scripts and other tools |
 | `links.csv`, `neighbors.csv`, `ports.csv`, `mac_table.csv`, `arp.csv` | Tables for the whole topology that you can open in Excel |
+| `changes.csv` | What changed since the last scan with the same name: see [What changed](#what-changed) |
 | `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first. A switch with none gets one row saying how many ports were checked |
 | `switch_logs.csv` | The switches' own log messages, with the port each one is about |
 | `environment.csv`, `poe.csv`, `spanning_tree.csv`, `inventory.csv` | Hardware health: see [below](#hardware-health) (Cisco over SSH) |
@@ -208,6 +210,8 @@ Other useful options:
 - `--no-mac` skips the MAC table, which is faster on large switches.
 - `--no-logs` skips the switches' own log messages.
 - `--no-health` skips temperature, PoE, spanning tree and inventory.
+- `--find-ips` finds the IPs of devices the switches only know by MAC address. See
+  [Finding IP addresses](#finding-ip-addresses).
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
 - `--timeout` and `--retries` tune SNMP for slow links.
@@ -217,6 +221,29 @@ Run `python -m switchscan --help` for the full list.
 You can supply secrets through environment variables, so they don't end up in shell history:
 `SWITCHSCAN_COMMUNITY`, `SWITCHSCAN_AUTH_KEY`, `SWITCHSCAN_PRIV_KEY`, `SWITCHSCAN_SSH_PASSWORD`,
 `SWITCHSCAN_ENABLE_SECRET`.
+
+## What changed
+
+Each scan is compared with the previous one saved under the same name: switches found, lost or
+restarted; ports that went up or down or changed speed, duplex, VLAN or description; growing error
+counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and devices that
+appeared, left or moved to another port. Phones and tablets often use made-up MAC addresses that they
+change now and then; those are marked "randomised address".
+
+Only things both scans read are compared. To keep comparing the same network, keep using the same scan
+name. The comparison reads the earlier `topology.json`, so `--format` must include `json`.
+
+## Finding IP addresses
+
+A switch that doesn't route knows its devices by MAC address, with few IPs. **Find IPs** in the app, or
+`--find-ips` on the command line, fills most of them in: before the scan, it sends one tiny packet to
+every address on this computer's subnet (a /24) and notes which MAC address answers. This works even for
+devices that ignore pings. It is off by default because it contacts every device, which security
+monitoring may notice.
+
+It finds devices on the subnets this computer is directly connected to. Naming other subnets
+(`--find-ips 192.168.1.0/24,10.0.5.0/24`) helps when their router is scanned too. Only private
+addresses are allowed, up to 1,024 at a time. Devices that are asleep or on another VLAN stay without an IP.
 
 ## Port errors and switch logs
 
@@ -331,6 +358,7 @@ python -m unittest discover -s tests -v
   `ssh-rsa`, plus IOS 12.x commands and no LLDP. It runs the full SSH collection against it.
 - `test_ssh_crawl`: crawling a mixed Cisco IOS / NX-OS / Arista network over SSH with one login,
   including skipped vendors, failed logins and crawl limits.
+- `test_compare`: comparing scans, and looking up IP addresses.
 - `test_health`: port error counters and log messages from IOS, NX-OS and EOS, and the saved files.
 - `test_gui`: the Windows app: form checks, background scans and stopping them, saved scans, the map
   layout, and the window itself (skipped without a display).

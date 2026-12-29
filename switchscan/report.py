@@ -10,6 +10,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
+from .compare import local_time
 from .health import check_summary, port_errors, severity_name
 from .logtime import display
 from .model import Topology
@@ -90,16 +91,27 @@ def log_rows(device) -> list[list]:
     return [[display(e), severity_name(e.severity), e.code, e.port, e.message, e.time] for e in device.log]
 
 
+CHANGE_COLUMNS = ["kind", "item", "change", "before", "after"]
+
+
+def change_rows(topo: Topology) -> list[list]:
+    if topo.compared_with and not topo.changes:
+        return [["", "", "", f"no changes since the scan of {local_time(topo.compared_with)}", "", ""]]
+    return [[c.switch, c.kind, c.item, c.change, c.before, c.after] for c in topo.changes]
+
+
 HEALTH_TABLES = {  # title -> (file name, columns, rows of one device); read over SSH only
     "Environment": ("environment", ["Item", "Reading", "Status"],
                     lambda d: [[r.item, r.reading, r.status] for r in d.environment]),
-    "PoE": ("poe", ["Port", "Admin", "Status", "Watts", "Max watts", "Device", "Class"],
+    "PoE": ("poe", ["Port", "Admin", "Status", "Watts", "Max watts", "Powered device", "Class"],
             lambda d: [[p.port, p.admin, p.oper, p.watts, p.max_watts, p.device, p.poe_class] for p in d.poe]),
     "Spanning tree": ("spanning_tree",
-                      ["VLAN", "Protocol", "Root", "Root port", "Topology changes", "Last change", "Change came from",
+                      ["VLAN", "Protocol", "Root", "Root port", "Topology changes", "Last change", "Changed around",
+                       "Change came from",
                        "Blocked ports", "Inconsistent ports"],
                       lambda d: [[s.instance, s.protocol, s.root, s.root_port, s.topology_changes,
-                                  f"{s.last_change} before scan" if s.last_change else "", s.last_change_port,
+                                  f"{s.last_change} before scan" if s.last_change else "",
+                                  local_time(s.last_change_utc), s.last_change_port,
                                   ", ".join(s.blocked_ports), ", ".join(s.inconsistent_ports)]
                                  for s in d.spanning_tree]),
     "Inventory": ("inventory", ["Name", "Description", "Model", "Version", "Serial number"],
@@ -124,6 +136,8 @@ def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
                    ([e.mac, e.ip, e.vlan, e.switch, e.port, "yes" if e.edge else "no", e.neighbor]
                     for e in topo.endpoints)),
     ] if topo.include_hosts else []
+    if topo.compared_with:
+        endpoints.append(_write_csv(out_dir / "changes.csv", ["device", *CHANGE_COLUMNS], change_rows(topo)))
     return endpoints + _write_health(out_dir, topo.devices, True) + [
         _write_csv(out_dir / "links.csv", ["device_a", "port_a", "device_b", "port_b", "protocols"],
                    ([l.a, l.a_port, l.b, l.b_port, "+".join(l.protocols)] for l in topo.links)),
@@ -239,8 +253,9 @@ def to_dot(topo: Topology) -> str:
              '  node [shape=box, style="rounded,filled", fontname="Helvetica"];']
     for n in topo.nodes:
         color = {"scanned": "#cfe2ff", "host": "#f4f4f4"}.get(n.kind, "#e2e4e8")
-        label = n.label + (f"\\n{n.mgmt_ip}" if n.mgmt_ip else "")
-        lines.append(f'  "{_dot_escape(n.id)}" [label="{_dot_escape(label)}", fillcolor="{color}"];')
+        # \n is Graphviz's own line break, so it is added after the names are escaped
+        label = _dot_escape(n.label) + (f"\\n{_dot_escape(n.mgmt_ip)}" if n.mgmt_ip else "")
+        lines.append(f'  "{_dot_escape(n.id)}" [label="{label}", fillcolor="{color}"];')
     for l in topo.links:
         lines.append(f'  "{_dot_escape(l.a)}" -- "{_dot_escape(l.b)}" '
                      f'[taillabel="{_dot_escape(l.a_port)}", headlabel="{_dot_escape(l.b_port)}", fontsize=9];')
@@ -255,6 +270,8 @@ def to_html(topo: Topology) -> str:
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
         d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
+    data["change_rows"] = change_rows(topo)
+    data["compared_with"] = local_time(topo.compared_with)
     data["health_columns"] = {title: columns for title, (_, columns, _) in HEALTH_TABLES.items()
                               if any(d["health"][title] for d in data["devices"])}
     payload = json.dumps(data).replace("</", "<\\/")
@@ -584,6 +601,8 @@ const TABS = {
     DATA.links.map(l => [l.a, l.a_port, l.b, l.b_port, l.protocols.join(" + ")])],
 };
 for (const [t, cols] of Object.entries(DATA.health_columns)) TABS[t] = d => [cols, d.health[t]];
+if (DATA.compared_with) TABS["Changes since " + DATA.compared_with] = () =>
+  [["Switch", "Kind", "Item", "Change", "Before", "After"], DATA.change_rows];
 if (!DATA.include_hosts) delete TABS["Host computers"];
 let tab = "Ports", sortCol = null, sortDir = 1;
 $("#device").innerHTML = DATA.devices.map((d, i) => `<option value="${i}">${esc(d.sys_name || d.host)}</option>`).join("");

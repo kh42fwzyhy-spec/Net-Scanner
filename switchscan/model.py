@@ -71,6 +71,7 @@ class StpInstance:
     topology_changes: int | None = None
     last_change: str = ""  # how long ago, as the switch shows it
     last_change_port: str = ""
+    last_change_utc: str = ""  # ISO 8601, approximate: the switch rounds to an hour or more
     blocked_ports: list[str] = field(default_factory=list)
     inconsistent_ports: list[str] = field(default_factory=list)
 
@@ -188,6 +189,18 @@ class Endpoint:
 
 
 @dataclass
+class Change:
+    """One difference from an earlier scan. ``before`` and ``after`` are blank where they don't apply."""
+
+    switch: str
+    kind: str  # "Port", "Device", "Neighbor", ...
+    item: str
+    change: str
+    before: str = ""
+    after: str = ""
+
+
+@dataclass
 class Topology:
     devices: list[Device]
     nodes: list[Node]
@@ -198,6 +211,8 @@ class Topology:
     scanned_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
+    compared_with: str = ""  # scanned_at of the earlier scan in ``changes``; "" = nothing to compare with
+    changes: list[Change] = field(default_factory=list)
     # What the scan did, line by line; saved as scan.log (not in the topology JSON)
     scan_log: list[str] = field(default_factory=list, repr=False)
 
@@ -228,6 +243,8 @@ class Topology:
                 endpoints=[Endpoint(**e) for e in data.get("endpoints", [])],
                 failures=[{"host": f["host"], "error": f["error"]} for f in data.get("failures", [])],
                 include_hosts=bool(data.get("include_hosts", False)),
+                compared_with=str(data.get("compared_with", "")),
+                changes=[Change(**c) for c in data.get("changes", [])],
                 scanned_at=str(data.get("scanned_at", "")),
             )
         except (KeyError, TypeError, ValueError, AttributeError) as exc:

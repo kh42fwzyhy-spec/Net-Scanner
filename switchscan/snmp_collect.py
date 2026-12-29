@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 from . import oids
 from .health import MAX_LOG_ENTRIES, link_log_to_ports
@@ -194,12 +195,13 @@ class SnmpCollector:
         for idx, text in sorted(column(rows, oids.CLOG_TEXT).items())[-MAX_LOG_ENTRIES:]:
             level = severity.get(idx)
             level = level - 1 if isinstance(level, int) else 6
-            when, now, ticks = "", self.device.uptime_seconds, logged_at.get(idx)
+            when, utc, now, ticks = "", "", self.device.uptime_seconds, logged_at.get(idx)
             if now is not None and isinstance(ticks, int) and ticks // 100 <= now:
                 minutes = (now - ticks // 100) // 60
+                utc = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="minutes")
                 when = f"{minutes // 1440}d {minutes // 60 % 24:02}h {minutes % 60:02}m before scan"
             self.device.log.append(LogEntry(
-                time=when, severity=level, message=to_text(text),
+                time=when, utc=utc, severity=level, message=to_text(text),
                 code=f"{to_text(facility.get(idx))}-{level}-{to_text(names.get(idx))}"))
         link_log_to_ports(self.device)
 

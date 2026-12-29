@@ -51,6 +51,12 @@ def check_ssh() -> None:
     assert len(rows) == 1, rows
 
 
+def check_arp() -> None:
+    from .sweep import read_arp_table
+
+    read_arp_table()
+
+
 def check_window() -> None:
     """Run the demo scan through the real window and reopen what it saved."""
     from .gui import App, enable_high_dpi
@@ -79,7 +85,7 @@ def check_window() -> None:
 
 def run(result_file: Path) -> int:
     lines, ok = [], True
-    for check in (check_snmp, check_ssh, check_window):
+    for check in (check_snmp, check_ssh, check_arp, check_window):
         try:
             check()
             lines.append(f"ok    {check.__name__}")

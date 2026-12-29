@@ -23,6 +23,7 @@ from .gui_core import (
     ScanResult,
     Secrets,
     build_options,
+    compare_with,
     demo_options,
     layout,
     load_settings,
@@ -368,7 +369,7 @@ class App:
 
         self.dpi = max(1.0, root.winfo_fpixels("1i") / 96) if sys.platform == "win32" else 1.0
         root.title("switchscan")
-        root.geometry(f"{min(self.px(1240), root.winfo_screenwidth())}x"
+        root.geometry(f"{min(self.px(1320), root.winfo_screenwidth())}x"
                       f"{min(self.px(800), root.winfo_screenheight() - self.px(80))}")
         root.minsize(self.px(980), self.px(480))
         icon = Path(__file__).with_name("switchscan.ico")
@@ -399,6 +400,7 @@ class App:
         bar = tk.Menu(self.root)
         self.file_menu = tk.Menu(bar)
         self.file_menu.add_command(label="Open saved scan…", accelerator="Ctrl+O", command=self.open_saved)
+        self.file_menu.add_command(label="Compare with another scan…", command=self.compare_saved)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Exit", command=self.close)
         help_menu = tk.Menu(bar)
@@ -504,12 +506,14 @@ class App:
         self.include_hosts = tk.BooleanVar(value=s.include_hosts)
         self.collect_macs = tk.BooleanVar(value=s.collect_macs)
         self.collect_logs = tk.BooleanVar(value=s.collect_logs)
+        self.find_ips = tk.BooleanVar(value=s.find_ips)
         self.collect_health = tk.BooleanVar(value=s.collect_health)
         for text, var in (("Find and scan connected switches", self.crawl),
                           ("Show end devices (PCs, phones, …)", self.include_hosts),
                           ("Read MAC address tables", self.collect_macs),
                           ("Read switch logs", self.collect_logs),
-                          ("Read hardware health (SSH only)", self.collect_health)):
+                          ("Read hardware health (SSH only)", self.collect_health),
+                          ("Find IPs (contacts every address)", self.find_ips)):
             ttk.Checkbutton(options, text=text, variable=var).grid(sticky="w", pady=px(1))
         self.name = self._entry(options, "Scan name (blank = switch name)")
         ttk.Label(options, text="Save scans in").grid(sticky="w", pady=(px(4), 0))
@@ -537,6 +541,11 @@ class App:
             for col, w in enumerate(widgets):
                 w.grid(row=i, column=col, sticky="w", pady=px(2))
             self.advanced_fields.append((only, widgets))
+        ttk.Label(self.advanced, text="Subnets for Find IPs (blank = this PC's)").grid(
+            row=9, columnspan=2, sticky="w", pady=(px(4), 0))
+        self.subnets = ttk.Entry(self.advanced)
+        self.subnets.insert(0, s.subnets)
+        self.subnets.grid(row=10, columnspan=2, sticky="ew")
 
     def _entry(self, parent, label: str, value: str = "", secret: bool = False) -> ttk.Entry:
         ttk.Label(parent, text=label).grid(sticky="w", pady=(self.px(4), 0))
@@ -620,6 +629,7 @@ class App:
             ssh_device_type=self.ssh_type.key, ssh_user=self.ssh_user.get(),
             crawl=self.crawl.get(), include_hosts=self.include_hosts.get(), collect_macs=self.collect_macs.get(),
             collect_logs=self.collect_logs.get(), collect_health=self.collect_health.get(),
+            find_ips=self.find_ips.get(), subnets=self.subnets.get().strip(),
             max_devices=self.max_devices.get(), snmp_port=self.snmp_port.get(), ssh_port=self.ssh_port.get(),
             timeout=self.timeout.get(), retries=self.retries.get(), out_dir=self.out_dir_var.get().strip())
         secrets = Secrets(community=self.community.get(), auth_key=self.auth_key.get(),
@@ -733,12 +743,14 @@ class App:
             counts = [(len(topo.devices), "switch scanned", "switches scanned"),
                       (len(topo.nodes), "device on the map", "devices on the map"),
                       (len(topo.links), "link", "links"), (faulty, "port with errors", "ports with errors"),
+                      (len(topo.changes), "change", "changes"),
                       (problems, "problem", "problems")]
             summary = "   ·   ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts
-                                     if n or one not in ("problem", "port with errors"))
+                                     if n or one not in ("problem", "port with errors", "change"))
         self.summary.configure(text=summary)
         self.map.set_topology(topo if topo and topo.nodes else None)
         self._stale = set(self.tables)
+        self.tables["Changes"].empty_text = "no earlier scan with this name to compare with" if topo else "0 rows"
         self.tabs.tab(self.tables["End devices"],
                       state="normal" if topo and topo.include_hosts else "hidden")
         self._fill_current_table()
@@ -771,6 +783,31 @@ class App:
             filetypes=[("switchscan topology", "topology.json"), ("JSON files", "*.json")])
         if chosen:
             self.load_saved(Path(chosen))
+
+    def compare_saved(self) -> None:
+        """Redo the Changes tab against a scan of the user's choice. The saved files stay as they are."""
+        if self.job or not self.topo:
+            return
+        base = self.out_dir.parent if self.out_dir else Path(self.out_dir_var.get())
+        chosen = filedialog.askopenfilename(
+            title="Compare the open scan with an earlier one", initialdir=base if base.is_dir() else None,
+            filetypes=[("switchscan topology", "topology.json"), ("JSON files", "*.json")])
+        if chosen:
+            self.compare_to(Path(chosen))
+
+    def compare_to(self, path: Path) -> None:
+        try:
+            old = load_topology(path)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Could not open the scan", f"{path}\n\n{exc}")
+            return
+        if old.scanned_at > self.topo.scanned_at:
+            messagebox.showwarning("Compare", "That scan is newer than the one that is open. "
+                                              "Open the newer scan first, then compare it with the older one.")
+            return
+        compare_with(self.topo, old)
+        self._show(self.topo, self.out_dir)
+        self.tabs.select(self.tables["Changes"])
 
     def load_saved(self, path: Path) -> None:
         try:
@@ -812,6 +849,7 @@ class App:
             button.configure(state="disabled" if busy else "normal")
         self.stop_button.configure(state="normal" if busy else "disabled")
         self.file_menu.entryconfigure(0, state="disabled" if busy else "normal")
+        self.file_menu.entryconfigure(1, state="normal" if self.topo and self.topo.devices and not busy else "disabled")
         self.folder_button.configure(state="normal" if self.out_dir else "disabled")
         has_report = self.out_dir and (self.out_dir / "topology.html").exists()
         self.report_button.configure(state="normal" if has_report else "disabled")

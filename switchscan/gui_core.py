@@ -19,10 +19,12 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .classify import AP, HOST, INFRA, PHONE, classify
+from .compare import compare_with, load_topology, previous_scan, summary_lines  # noqa: F401 (used by gui)
 from .model import Node, Topology
-from .report import HEALTH_TABLES, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
+from .report import HEALTH_TABLES, change_rows, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import SnmpCredentials
+from .sweep import AUTO, parse_subnets
 
 DEMO_HOST = "10.0.99.1"
 MIN_PASSPHRASE = 8
@@ -60,6 +62,8 @@ class FormSettings:
     collect_macs: bool = True
     collect_logs: bool = True
     collect_health: bool = True
+    find_ips: bool = False
+    subnets: str = ""
     max_devices: str = "50"
     snmp_port: str = "161"
     ssh_port: str = "22"
@@ -133,13 +137,23 @@ def _number(text: str, label: str, kind, low, high):
     return value
 
 
+def _subnets(s: FormSettings) -> str:
+    if not s.find_ips or not s.subnets.strip():
+        return AUTO if s.find_ips else ""
+    try:
+        parse_subnets(s.subnets)
+    except ValueError as exc:
+        raise FormError(str(exc)) from exc
+    return s.subnets
+
+
 def build_options(s: FormSettings, secrets: Secrets) -> ScanOptions:
     """Turn the form into scan options, or raise FormError saying what to fix."""
     opts = ScanOptions(
         depth=UNLIMITED if s.crawl else 0,
         max_devices=_number(s.max_devices, "Maximum switches", int, 1, 5000),
         collect_macs=s.collect_macs, collect_logs=s.collect_logs,
-        collect_health=s.collect_health, include_hosts=s.include_hosts,
+        collect_health=s.collect_health, sweep=_subnets(s), include_hosts=s.include_hosts,
     )
     if s.method == "ssh":
         if not s.ssh_user.strip():
@@ -238,6 +252,8 @@ class ScanJob:
                     result.out_dir = save_run(topo, self.out_base, self.name)
                 except OSError as exc:
                     result.save_error = str(exc)
+                for line in summary_lines(topo):
+                    self.events.put(("log", line))
             self.events.put(("done", result))
         except asyncio.CancelledError:  # Stop was pressed just as the scan finished
             self.events.put(("cancelled", None))
@@ -248,22 +264,16 @@ class ScanJob:
 def save_run(topo: Topology, out_base: Path, name: str = "") -> Path:
     """Save a scan the way the command line does: ``out_base/<name>/<date_time>/``."""
     out_dir = run_folder(out_base, name or topo.devices[0].id)
+    compare_with(topo, previous_scan(out_dir))
     write_reports(topo, out_dir)
     write_switch_folders(topo, out_dir)
     return out_dir
 
 
-def load_topology(path: Path) -> Topology:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise ValueError(f"not a switchscan topology file ({exc})") from exc
-    return Topology.from_dict(data)
-
-
 # --- tables ------------------------------------------------------------------
 
 TABLES: dict[str, list[str]] = {
+    "Changes": ["Switch", "Kind", "Item", "Change", "Before", "After"],
     "Switches": ["Switch", "Address", "Ports up", "Ports", "Neighbors", "MACs", "VLANs", "Uptime",
                  "Serial number", "Location", "Description"],
     "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
@@ -293,7 +303,9 @@ def format_uptime(seconds: int | None) -> str:
 
 def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
     devs = topo.devices
-    if table == "Switches":
+    if table == "Changes":
+        rows = change_rows(topo)
+    elif table == "Switches":
         rows = [(d.id, d.host, sum(i.oper_status == "up" for i in d.interfaces), len(d.interfaces),
                  len(d.neighbors), len(d.mac_table), len(d.vlans), format_uptime(d.uptime_seconds),
                  d.serial, d.location, _first_line(d.sys_descr))

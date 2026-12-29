@@ -129,7 +129,7 @@ class OldSwitchCollectTest(unittest.TestCase):
     def test_hardware_health(self):
         d = self.device
         self.assertEqual(d.serial, "FOC2222Y0AB")
-        self.assertIn(("47 °C, yellow at 80 °C, red at 90 °C", "GREEN"), [(r.reading, r.status) for r in d.environment])
+        self.assertIn(("47 °C, yellow at 80 °C, red at 90 °C", "OK, GREEN"), [(r.reading, r.status) for r in d.environment])
         self.assertEqual([(p.port, p.oper, p.watts) for p in d.poe],
                          [("Gi0/1", "off", 0.0), ("Gi0/2", "on", 15.4), ("Gi0/3", "faulty", 0.0)])
         first, second = d.spanning_tree
