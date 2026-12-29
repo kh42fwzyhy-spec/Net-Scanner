@@ -118,9 +118,10 @@ class CompareTest(unittest.TestCase):
         self.sw.interfaces[2].alias = "Uplink to TP-Link port 7"
         watch.mark(self.new.devices, "")
         self.assertEqual([i.watch for i in self.sw.interfaces], ["uplink", "", "uplink", ""])
-        self.sw.log = [LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/2"), LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/3"),
+        self.sw.log = [LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/2"), LogEntry("", 3, "LINK-3-UPDOWN", "Interface GigabitEthernet0/3, changed state to down", "Gi0/3"),
+                       LogEntry("", 3, "LINK-3-UPDOWN", "Interface GigabitEthernet0/3, changed state to up", "Gi0/3"),
                        LogEntry("", 4, "PM-4-ERR_DISABLE", "", "Gi0/2")]
-        self.assertEqual([r[1] for r in log_rows(self.sw)], ["info", "error", "warning"])
+        self.assertEqual([r[1] for r in log_rows(self.sw)], ["info", "error", "info", "warning"])
 
     def test_devices_appear_leave_and_move(self):
         self.sw.mac_table = [MacEntry("00:11:22:00:00:01", "GigabitEthernet0/4", ip="10.0.0.21"),
@@ -239,6 +240,14 @@ class SavedTest(unittest.TestCase):
                        for i in range(12, 0, -1) for v in (1, 2)]
         self.assertEqual(port_summary(d)[3]["ips"], ", ".join(f"10.0.0.{i}" for i in range(1, 13)))
 
+    def test_port_names_in_long_and_short_form(self):
+        d = Device("h", "ssh", interfaces=[Interface(None, "Gi0/11")],
+                   neighbors=[Neighbor("CDP", "GigabitEthernet0/11", "hm-sw-02", "GigabitEthernet0/1")],
+                   mac_table=[MacEntry("00:11:22:00:00:01", "GigabitEthernet0/11", ip="10.0.0.5")])
+        port = port_summary(d)[0]
+        self.assertEqual((port["neighbors"], port["mac_count"], port["ips"]),
+                         ("hm-sw-02 (GigabitEthernet0/1)", 1, "10.0.0.5"))
+
     def test_no_repeated_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
             write_reports(network(), Path(tmp))
@@ -261,6 +270,10 @@ class SavedTest(unittest.TestCase):
         self.assertIsNone(parse_age("never"))
         rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 58 Degree Celsius\nTemperature State: GREEN\n")
         self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK, GREEN")])
+        rows = parse_environment("SYSTEM TEMPERATURE is OK\nFAN is OK\nSystem Temperature Value: 41 Degree Celsius\n"
+                                 "System Temperature State: GREEN\nYellow Threshold : 66 Degree Celsius\n")
+        self.assertEqual([(r.item, r.reading, r.status) for r in rows],
+                         [("System temperature", "41 °C, yellow at 66 °C", "OK, GREEN"), ("Fan", "", "OK")])
 
 
 class SweepTest(unittest.TestCase):

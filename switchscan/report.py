@@ -53,24 +53,26 @@ def _write_csv(path: Path, header: list[str], rows) -> Path:
 
 def port_summary(device) -> list[dict]:
     """One row per interface: status, VLAN, neighbor and learned MACs."""
-    macs = Counter(m.port for m in device.mac_table)
+    # Commands write the same port as "Gi0/11" or "GigabitEthernet0/11", so it is looked up by norm_ifname
+    macs = Counter(norm_ifname(m.port) for m in device.mac_table)
     ips: dict[str, dict[str, None]] = {}  # port -> its IPs, each once though a MAC can be in several VLANs
     for m in device.mac_table:
         if m.ip:
-            ips.setdefault(m.port, {})[m.ip] = None
+            ips.setdefault(norm_ifname(m.port), {})[m.ip] = None
     neigh: dict[str, dict[str, str]] = {}
     for n in device.neighbors:
         name = n.remote_name or n.remote_chassis_id
         label = f"{name} ({n.remote_port})" if n.remote_port else name
         # LLDP and CDP often report the same neighbor (one with a domain suffix)
-        neigh.setdefault(n.local_port, {}).setdefault(norm_hostname(name) + "|" + norm_ifname(n.remote_port), label)
+        neigh.setdefault(norm_ifname(n.local_port), {}).setdefault(norm_hostname(name) + "|" + norm_ifname(n.remote_port), label)
     rows = []
     for i in device.interfaces:
+        port = norm_ifname(i.name)
         rows.append({
             "port": i.name, "description": i.alias, "type": i.type,
             "admin": i.admin_status, "oper": i.oper_status, "speed_mbps": i.speed_mbps, "duplex": i.duplex,
-            "vlan": i.vlan, "neighbors": "; ".join(neigh.get(i.name, {}).values()),
-            "mac_count": macs.get(i.name, 0), "ips": ", ".join(sorted(ips.get(i.name, {}), key=natural_key)),
+            "vlan": i.vlan, "neighbors": "; ".join(neigh.get(port, {}).values()),
+            "mac_count": macs[port], "ips": ", ".join(sorted(ips.get(port, {}), key=natural_key)),
         })
     return rows
 

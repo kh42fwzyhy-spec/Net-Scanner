@@ -52,12 +52,17 @@ def parse_environment(text: str) -> list[Reading]:
         if m := re.match(r"SWITCH:? +(\d+)$", line, re.I):
             switch = m[1]
         elif m := re.match(r"(.*?)\s*Temperature Value *: *(-?\d+) Degree", line, re.I):
-            if not m[1] and out and not out[-1].reading and out[-1].item.lower().endswith("temperature"):
-                temperature = out[-1]  # "TEMPERATURE is OK" on the line before is the same sensor
+            # "TEMPERATURE is OK" or "SYSTEM TEMPERATURE is OK" is about the same sensor, unless this one
+            # is named after another place, such as "Inlet"
+            prefix = f"Switch {switch}: " if switch else ""
+            status = next((r for r in out if not r.reading and r.item.startswith(prefix) and
+                           r.item.removeprefix(prefix).lower() in ("temperature", "system temperature")), None)
+            if status and m[1].lower() in ("", "system"):
+                temperature = status
                 temperature.reading = f"{m[2]} °C"
             else:
                 temperature = add(f"{m[1]} temperature".strip().capitalize(), f"{m[2]} °C", "")
-        elif temperature and (m := re.match(r"Temperature State *: *(\S+)", line, re.I)):
+        elif temperature and (m := re.match(r"(?:.*\s)?Temperature State *: *(\S+)", line, re.I)):
             temperature.status = f"{temperature.status}, {m[1]}" if temperature.status else m[1]
         elif temperature and (m := re.match(r"(Yellow|Red) Threshold *: *(-?\d+)", line, re.I)):
             temperature.reading += f", {m[1].lower()} at {m[2]} °C"

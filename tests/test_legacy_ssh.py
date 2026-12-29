@@ -118,11 +118,12 @@ class OldSwitchCollectTest(unittest.TestCase):
             ("Dec 28 09:15:01 UTC", 4, "PM-4-ERR_DISABLE", "Gi0/3"),
             ("Dec 28 09:16:40.001", 3, "LINK-3-UPDOWN", "Gi0/2"),
             ("3w2d", 3, "SYS-3-CPUHOG", "")])
+        self.assertEqual([e.at_startup for e in self.device.log], [True, False, False, False])
         self.assertFalse([e for e in self.device.errors if e.startswith(("show interfaces", "show logging"))])
 
     def test_details_from_show_interfaces_and_version(self):
         port = self.device.interfaces[1]
-        self.assertEqual(self.device.uptime_seconds, 23 * 86400 + 4 * 3600 + 60)
+        self.assertEqual(self.device.uptime_seconds, (365 + 23) * 86400 + 4 * 3600 + 60)
         self.assertTrue(port.alias.startswith("Uplink to TP-Link port 7"))
         self.assertEqual((port.mac, port.duplex), ("00:11:22:33:44:82", "half (auto)"))
         self.assertTrue(self.device.log[1].utc.endswith("-28T09:15:01+00:00"))

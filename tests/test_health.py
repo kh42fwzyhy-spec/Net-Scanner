@@ -15,7 +15,7 @@ from pathlib import Path
 from switchscan.demo import demo_walker_factory
 from switchscan.health import MAX_LOG_ENTRIES, check_summary, describe, parse_interfaces, parse_log, port_errors
 from switchscan.hardware import hardware_warnings, parse_environment, parse_inventory, parse_poe, parse_uptime
-from switchscan.logtime import SwitchClock, parse_clock, resolve, unlabelled_is_local
+from switchscan.logtime import SwitchClock, display, mark_startup, parse_clock, resolve, unlabelled_is_local
 from switchscan.model import Device, Interface, Link, LogEntry, Node, Topology
 from switchscan.report import port_error_rows, write_reports
 from switchscan.scanner import UNLIMITED, ScanOptions, check_duplex, scan
@@ -103,6 +103,24 @@ class LogTimeTest(unittest.TestCase):
         self.assertEqual(self.utc(["3w2d", "00:00:31", "", "*Mar  1 00:01:02", "Jan  1 01:00:00 XYZ"]), [""] * 5)
         self.assertEqual(self.utc(["Jan  1 01:00:00"], SwitchClock(is_set=False)), [""])
         self.assertEqual(self.utc(["Jan  1 01:00:00"], SwitchClock(), local=True), [""])
+
+    def test_startup_messages_are_dated_by_the_boot(self):
+        def shown(now: datetime, booted: datetime, *times: str) -> list[str]:
+            log = [LogEntry(t, 5, "SYS-5-RESTART", "") for t in times]
+            clock = SwitchClock("UTC", timedelta(0))
+            resolve(log, clock, False, now)
+            mark_startup(log, booted, clock)
+            return ["startup" if e.at_startup else e.utc[:16] for e in log]
+
+        booted = datetime(2026, 12, 24, 21, 5, tzinfo=timezone.utc)
+        times = ("*Mar  1 00:00:31", "Jan  2 2006 00:00:40", "*Jan  2 00:00:45.123", "Jan  2 00:01:10", "*Dec 24 21:06:00", "Dec 25 08:00:00")
+        expected = ["startup"] * 4 + ["2026-12-24T21:06", "2026-12-25T08:00"]
+        self.assertEqual(shown(datetime(2026, 12, 29, tzinfo=timezone.utc), booted, *times), expected)
+        # Once it really is January, only the order of the messages gives it away
+        self.assertEqual(shown(datetime(2027, 1, 3, tzinfo=timezone.utc), booted, times[2], times[5]),
+                         ["startup", expected[5]])
+        entry = LogEntry("*Jan  2 00:00:45", 5, "", "", utc="2026-12-24T21:05:00+00:00", at_startup=True)
+        self.assertRegex(display(entry), r"^2026-12-2\d \d\d:\d\d or later \(startup\)$")
 
     def test_clock(self):
         c = parse_clock("*07:01:10.5 EST Fri Jan 2 2026\n", NOW)

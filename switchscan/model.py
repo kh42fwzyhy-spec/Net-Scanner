@@ -39,6 +39,7 @@ class LogEntry:
     message: str
     port: str = ""
     utc: str = ""  # ISO 8601, when the real time could be worked out
+    at_startup: bool = False  # logged before the switch knew the time; ``utc`` is when it booted
 
 
 @dataclass

@@ -24,7 +24,7 @@ RESPONSES = {
     "show version": f"""Cisco IOS Software, C3560CX Software (C3560CX-UNIVERSALK9-M), Version 15.2(7)E8, RELEASE SOFTWARE (fc1)
 Technical Support: http://www.cisco.com/techsupport
 ROM: Bootstrap program is C3560CX boot loader
-{HOSTNAME} uptime is 3 weeks, 2 days, 4 hours, 1 minute
+{HOSTNAME} uptime is 1 year, 3 weeks, 2 days, 4 hours, 1 minute
 System returned to ROM by power-on
 System image file is "flash:c3560cx-universalk9-mz.152-7.E8.bin"
 cisco WS-C3560CX-12PC-S (APM86XXX) processor (revision A0) with 524288K bytes of memory.
