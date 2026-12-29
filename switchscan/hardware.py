@@ -139,10 +139,18 @@ def parse_inventory(text: str) -> list[InventoryItem]:
     return out
 
 
+def is_fault(status: str) -> bool:
+    return bool(_BAD.search(status))
+
+
+def is_poe_fault(oper: str) -> bool:
+    return bool(_BAD_POE.search(oper))
+
+
 def hardware_warnings(device: Device) -> list[str]:
     out = [f"{r.item}: {r.status}" + (f" ({r.reading})" if r.reading else "")
-           for r in device.environment if _BAD.search(r.status)]
-    out += [f"PoE problem on {p.port}: {p.oper}" for p in device.poe if _BAD_POE.search(p.oper)]
+           for r in device.environment if is_fault(r.status)]
+    out += [f"PoE problem on {p.port}: {p.oper}" for p in device.poe if is_poe_fault(p.oper)]
     out += [f"spanning tree has shut {', '.join(s.inconsistent_ports)} in {s.instance} (inconsistent)"
             for s in device.spanning_tree if s.inconsistent_ports]
     return out

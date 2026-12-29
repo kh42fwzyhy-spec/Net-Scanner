@@ -80,6 +80,13 @@ def link_log_to_ports(device: Device) -> None:
                 break
 
 
+def shown_severity(entry: LogEntry, watched: set[str]) -> str:
+    """Cisco logs every link change as an "error". Unless the port should always be up, it's only information."""
+    if entry.code.endswith("-UPDOWN") and entry.severity < 6 and entry.port not in watched:
+        return "info"
+    return severity_name(entry.severity)
+
+
 def severity_name(severity: int) -> str:
     return SEVERITIES[severity] if 0 <= severity < len(SEVERITIES) else str(severity)
 

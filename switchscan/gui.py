@@ -118,6 +118,7 @@ class Table(ttk.Frame):
         self._px = px
         for i, name in enumerate(columns):
             self.tree.heading(i, text=name, anchor="w", command=lambda i=i: self.sort_by(i))
+        self.tree.tag_configure("warning", foreground="#b42318")
         self.tree.bind("<Control-c>", self.copy)
         self.tree.bind("<Control-a>", lambda _e: self.tree.selection_set(self.tree.get_children()))
         self.set_rows([])
@@ -133,7 +134,7 @@ class Table(ttk.Frame):
         font = nametofont("TkDefaultFont")
         for i, name in enumerate(self.columns):
             longest = max([name + "  ▲", *(r[i] for r in rows[:300])], key=len)
-            width = min(self._px(700 if name == "Message" else 360), font.measure(longest) + self._px(18))
+            width = min(self._px(700 if name in ("Message", "What changed") else 360), font.measure(longest) + self._px(18))
             self.tree.column(i, width=max(self._px(60), width), stretch=False)
         self.refresh()
 
@@ -165,7 +166,7 @@ class Table(ttk.Frame):
         self.shown = matches[:MAX_ROWS]
         self.tree.delete(*self.tree.get_children())
         for i, row in enumerate(self.shown):
-            self.tree.insert("", "end", iid=str(i), values=row)
+            self.tree.insert("", "end", iid=str(i), values=row, tags=("warning",) if "warning" in row[1:2] else ())
         text = f"{len(self.rows):,} rows" if self.rows else self.empty_text
         if len(matches) < len(self.rows):
             text = f"{len(matches):,} of {text}"
@@ -516,6 +517,7 @@ class App:
                           ("Find IPs (contacts every address)", self.find_ips)):
             ttk.Checkbutton(options, text=text, variable=var).grid(sticky="w", pady=px(1))
         self.name = self._entry(options, "Scan name (blank = switch name)")
+        self.watch_ports = self._entry(options, "Ports that must stay up (e.g. 4, 12)", s.watch_ports)
         ttk.Label(options, text="Save scans in").grid(sticky="w", pady=(px(4), 0))
         row = ttk.Frame(options)
         row.grid(sticky="ew")
@@ -630,6 +632,7 @@ class App:
             crawl=self.crawl.get(), include_hosts=self.include_hosts.get(), collect_macs=self.collect_macs.get(),
             collect_logs=self.collect_logs.get(), collect_health=self.collect_health.get(),
             find_ips=self.find_ips.get(), subnets=self.subnets.get().strip(),
+            watch_ports=self.watch_ports.get().strip(),
             max_devices=self.max_devices.get(), snmp_port=self.snmp_port.get(), ssh_port=self.ssh_port.get(),
             timeout=self.timeout.get(), retries=self.retries.get(), out_dir=self.out_dir_var.get().strip())
         secrets = Secrets(community=self.community.get(), auth_key=self.auth_key.get(),
@@ -744,9 +747,10 @@ class App:
                       (len(topo.nodes), "device on the map", "devices on the map"),
                       (len(topo.links), "link", "links"), (faulty, "port with errors", "ports with errors"),
                       (len(topo.changes), "change", "changes"),
+                      (sum(c.level == "warning" for c in topo.changes), "to look at", "to look at"),
                       (problems, "problem", "problems")]
             summary = "   ·   ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts
-                                     if n or one not in ("problem", "port with errors", "change"))
+                                     if n or one not in ("problem", "port with errors", "change", "to look at"))
         self.summary.configure(text=summary)
         self.map.set_topology(topo if topo and topo.nodes else None)
         self._stale = set(self.tables)

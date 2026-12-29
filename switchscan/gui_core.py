@@ -21,7 +21,7 @@ from pathlib import Path
 from .classify import AP, HOST, INFRA, PHONE, classify
 from .compare import compare_with, load_topology, previous_scan, summary_lines  # noqa: F401 (used by gui)
 from .model import Node, Topology
-from .report import HEALTH_TABLES, change_rows, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
+from .report import HEALTH_TABLES, change_sentences, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import SnmpCredentials
 from .sweep import AUTO, parse_subnets
@@ -64,6 +64,7 @@ class FormSettings:
     collect_health: bool = True
     find_ips: bool = False
     subnets: str = ""
+    watch_ports: str = ""
     max_devices: str = "50"
     snmp_port: str = "161"
     ssh_port: str = "22"
@@ -153,7 +154,7 @@ def build_options(s: FormSettings, secrets: Secrets) -> ScanOptions:
         depth=UNLIMITED if s.crawl else 0,
         max_devices=_number(s.max_devices, "Maximum switches", int, 1, 5000),
         collect_macs=s.collect_macs, collect_logs=s.collect_logs,
-        collect_health=s.collect_health, sweep=_subnets(s), include_hosts=s.include_hosts,
+        collect_health=s.collect_health, sweep=_subnets(s), watch_ports=s.watch_ports, include_hosts=s.include_hosts,
     )
     if s.method == "ssh":
         if not s.ssh_user.strip():
@@ -273,7 +274,7 @@ def save_run(topo: Topology, out_base: Path, name: str = "") -> Path:
 # --- tables ------------------------------------------------------------------
 
 TABLES: dict[str, list[str]] = {
-    "Changes": ["Switch", "Kind", "Item", "Change", "Before", "After"],
+    "Changes": ["Switch", "Level", "Kind", "What changed"],
     "Switches": ["Switch", "Address", "Ports up", "Ports", "Neighbors", "MACs", "VLANs", "Uptime",
                  "Serial number", "Location", "Description"],
     "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
@@ -304,7 +305,7 @@ def format_uptime(seconds: int | None) -> str:
 def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
     devs = topo.devices
     if table == "Changes":
-        rows = change_rows(topo)
+        rows = change_sentences(topo)
     elif table == "Switches":
         rows = [(d.id, d.host, sum(i.oper_status == "up" for i in d.interfaces), len(d.interfaces),
                  len(d.neighbors), len(d.mac_table), len(d.vlans), format_uptime(d.uptime_seconds),

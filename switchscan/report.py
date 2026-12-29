@@ -10,8 +10,8 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from .compare import local_time
-from .health import check_summary, port_errors, severity_name
+from .compare import local_time, sentence
+from .health import check_summary, port_errors, shown_severity
 from .logtime import display
 from .model import Topology
 from .util import norm_hostname, norm_ifname
@@ -88,16 +88,24 @@ def port_error_rows(device) -> list[list]:
 
 
 def log_rows(device) -> list[list]:
-    return [[display(e), severity_name(e.severity), e.code, e.port, e.message, e.time] for e in device.log]
+    watched = {i.name for i in device.interfaces if i.watch}
+    return [[display(e), shown_severity(e, watched), e.code, e.port, e.message, e.time] for e in device.log]
 
 
-CHANGE_COLUMNS = ["kind", "item", "change", "before", "after"]
+CHANGE_COLUMNS = ["level", "kind", "item", "change", "before", "after", "details"]
 
 
 def change_rows(topo: Topology) -> list[list]:
     if topo.compared_with and not topo.changes:
-        return [["", "", "", f"no changes since the scan of {local_time(topo.compared_with)}", "", ""]]
-    return [[c.switch, c.kind, c.item, c.change, c.before, c.after] for c in topo.changes]
+        return [["", "info", "", "", f"no changes since the scan of {local_time(topo.compared_with)}", "", "", ""]]
+    return [[c.switch, c.level, c.kind, c.item, c.change, c.before, c.after, c.details] for c in topo.changes]
+
+
+def change_sentences(topo: Topology) -> list[list]:
+    """The changes as people read them, for the app and the HTML report."""
+    if not topo.changes:
+        return [[*row[:3], row[4]] for row in change_rows(topo)]
+    return [[c.switch, c.level, c.kind, sentence(c)] for c in topo.changes]
 
 
 HEALTH_TABLES = {  # title -> (file name, columns, rows of one device); read over SSH only
@@ -270,7 +278,7 @@ def to_html(topo: Topology) -> str:
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
         d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
-    data["change_rows"] = change_rows(topo)
+    data["change_rows"] = change_sentences(topo)
     data["compared_with"] = local_time(topo.compared_with)
     data["health_columns"] = {title: columns for title, (_, columns, _) in HEALTH_TABLES.items()
                               if any(d["health"][title] for d in data["devices"])}
@@ -602,7 +610,8 @@ const TABS = {
 };
 for (const [t, cols] of Object.entries(DATA.health_columns)) TABS[t] = d => [cols, d.health[t]];
 if (DATA.compared_with) TABS["Changes since " + DATA.compared_with] = () =>
-  [["Switch", "Kind", "Item", "Change", "Before", "After"], DATA.change_rows];
+  [["Switch", "Level", "Kind", "What changed"], DATA.change_rows.map(r =>
+    r.map((c, i) => i === 1 && c === "warning" ? {html: `<b style="color:var(--bad)">warning</b>`, v: c} : c))];
 if (!DATA.include_hosts) delete TABS["Host computers"];
 let tab = "Ports", sortCol = null, sortDir = 1;
 $("#device").innerHTML = DATA.devices.map((d, i) => `<option value="${i}">${esc(d.sys_name || d.host)}</option>`).join("");

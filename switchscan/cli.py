@@ -88,6 +88,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--find-ips", nargs="?", const=AUTO, default="", metavar="SUBNETS",
                    help="find the IPs of devices the switches only know by MAC, by sending one packet to every "
                         "address in SUBNETS (such as 192.168.1.0/24,192.168.2.0/24; default: this computer's /24)")
+    p.add_argument("--must-be-up", default="", metavar="PORTS",
+                   help="ports that should always be up, by number, name or description, such as "
+                        "\"4,Gi0/12,NAS,core-sw1:Gi1/0/48\"; warn when they are down (uplinks are included anyway)")
     p.add_argument("--no-prompt", action="store_true",
                    help="never prompt; use command-line options, environment variables and defaults only")
 
@@ -308,7 +311,7 @@ def describe_crawl(depth: int, max_devices: int) -> str:
 def build_options(args: argparse.Namespace, prompter: Prompter | None = None) -> tuple[ScanOptions, str]:
     opts = ScanOptions(
         max_devices=args.max_devices, collect_macs=not args.no_mac, collect_logs=not args.no_logs,
-        collect_health=not args.no_health, sweep=args.find_ips,
+        collect_health=not args.no_health, sweep=args.find_ips, watch_ports=args.must_be_up,
         snmp_port=args.port, timeout=args.timeout, retries=args.retries,
         progress=lambda msg: print(msg, file=sys.stderr, flush=True),
     )

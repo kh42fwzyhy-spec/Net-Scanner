@@ -13,12 +13,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from switchscan import sweep
+from switchscan import sweep, watch
 from switchscan.compare import compare, compare_with, describe, previous_scan
 from switchscan.demo import demo_walker_factory
 from switchscan.hardware import parse_age, parse_environment
-from switchscan.model import Device, Interface, InventoryItem, MacEntry, Neighbor, PoePort, Reading, StpInstance, Topology
-from switchscan.report import change_rows, to_dot, write_reports, write_switch_folders
+from switchscan.model import Device, Interface, InventoryItem, LogEntry, MacEntry, Neighbor, PoePort, Reading, StpInstance, Topology
+from switchscan.report import change_rows, log_rows, to_dot, write_reports, write_switch_folders
 from switchscan.scanner import UNLIMITED, ScanOptions, scan
 
 
@@ -26,7 +26,8 @@ def network() -> Topology:
     ports = [Interface(None, f"Gi0/{i}", alias=f"desk {i}", oper_status="up", duplex="full (auto)", in_errors=5)
              for i in range(1, 5)]
     d = Device("10.0.0.2", "ssh", sys_name="sw1", sys_descr="IOS 15.2", uptime_seconds=100_000, interfaces=ports,
-               neighbors=[Neighbor("CDP", "GigabitEthernet0/1", "core.corp.local", "Te1/1", capabilities=["switch"])],
+               neighbors=[Neighbor("CDP", "GigabitEthernet0/1", "core.corp.local", "Te1/1", remote_description="Cisco IOS Software",
+                                  capabilities=["switch"])],
                mac_table=[MacEntry("00:11:22:00:00:01", "Gi0/2", ip="10.0.0.21"), MacEntry("00:11:22:00:00:02", "Gi0/3"),
                           MacEntry("00:11:22:00:00:99", "Gi0/1")],
                environment=[Reading("Fan", "", "OK")], poe=[PoePort("Gi0/2", "auto", "on", 4.0)],
@@ -57,19 +58,73 @@ class CompareTest(unittest.TestCase):
 
     def test_ports_and_errors(self):
         a, b, c, d = self.sw.interfaces
-        a.oper_status, b.duplex, c.in_errors, d.alias = "down", "half (auto)", 40, ""
-        b.err_disabled = True
+        b.duplex, c.in_errors, d.alias = "half (auto)", 40, ""
+        a.speed_mbps, self.old.devices[0].interfaces[0].speed_mbps = 100, 1000
         self.assertEqual(self.changes(), [
-            "Gi0/1 status changed: up -> down", "Gi0/2 duplex changed: full (auto) -> half (auto)",
-            "Gi0/2 is now err-disabled", "Gi0/3 input errors went up: 5 -> 40", "Gi0/4 description removed: desk 4"])
+            "Gi0/2 (desk 2) duplex changed: full -> half", "Gi0/3 (desk 3) input errors went up: 5 -> 40",
+            "Gi0/1 (desk 1) speed dropped: 1000 Mbps -> 100 Mbps. Normal for a device going to sleep; "
+            "otherwise it can mean a bad cable", "Gi0/4 description removed: desk 4"])
+
+    def unplug(self, port: Interface) -> None:
+        port.oper_status, port.duplex, port.speed_mbps = "down", "auto", None
+        self.sw.mac_table = [m for m in self.sw.mac_table if m.port != port.name]
+
+    def test_unplugging_a_cable_is_one_line_of_information(self):
+        self.unplug(self.sw.interfaces[1])
+        self.sw.poe = []
+        self.assertEqual(self.changes(), ["Gi0/2 (desk 2) went down. Device 00:11:22:00:00:01 (10.0.0.21) left."])
+        self.assertEqual(compare(self.old, self.new)[0].level, "info")
+        self.old, self.new = self.new, later(self.old, 2)
+        self.assertEqual(self.changes(), ["Gi0/2 (desk 2) came up. Device 00:11:22:00:00:01 (10.0.0.21) appeared."])
+
+    def test_ports_that_must_stay_up_come_first_as_warnings(self):
+        for i in (1, 3):
+            self.unplug(self.sw.interfaces[i])
+        self.sw.poe = []
+        self.assertEqual(watch.mark(self.new.devices, "4, nothing"), ["nothing"])
+        self.assertEqual([(c.item, c.level) for c in compare(self.old, self.new)],
+                         [("Gi0/4 (desk 4)", "warning"), ("Gi0/2 (desk 2)", "info")])
+        self.assertEqual(watch.down_ports(self.sw), ["Gi0/4 (desk 4) should always be up, but it is down"])
+
+    def test_uplink_and_err_disabled_are_warnings(self):
+        up, port = self.sw.interfaces[:2]
+        self.unplug(up)
+        self.unplug(port)
+        port.err_disabled = True
+        self.sw.neighbors, self.sw.poe = [], []
+        watch.mark(self.old.devices, "")
+        watch.mark(self.new.devices, "")  # its neighbor is gone, so only the earlier scan knows it is an uplink
+        compare_with(self.new, self.old)
+        changes = self.new.changes
+        self.assertEqual(up.watch, watch.UPLINK)
+        self.assertEqual([c.level for c in changes], ["warning", "warning"])
+        self.assertIn("Neighbor core is gone. Device 00:11:22:00:00:99 left.", changes[0].details)
+        self.assertIn("err-disabled", changes[1].details)
+
+    def test_which_ports_an_entry_means(self):
+        d = Device("10.0.0.2", "ssh", sys_name="sw1.corp.local")
+        nas, vlan = Interface(None, "Gi1/0/4", alias="NAS (Synology)"), Interface(None, "Vlan4")
+        for entry in ("4", "04", "gigabitethernet1/0/4", "nas", "sw1:4", "10.0.0.2:NAS"):
+            self.assertTrue(watch.matches(entry, d, nas), entry)
+        for entry in ("14", "Gi1/0/40", "na", "sw2:4", "syno"):
+            self.assertFalse(watch.matches(entry, d, nas), entry)
+        self.assertFalse(watch.matches("4", d, vlan))
+
+    def test_uplinks_are_recognised_and_soften_only_other_link_messages(self):
+        self.sw.interfaces[2].alias = "Uplink to TP-Link port 7"
+        watch.mark(self.new.devices, "")
+        self.assertEqual([i.watch for i in self.sw.interfaces], ["uplink", "", "uplink", ""])
+        self.sw.log = [LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/2"), LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/3"),
+                       LogEntry("", 4, "PM-4-ERR_DISABLE", "", "Gi0/2")]
+        self.assertEqual([r[1] for r in log_rows(self.sw)], ["info", "error", "warning"])
 
     def test_devices_appear_leave_and_move(self):
         self.sw.mac_table = [MacEntry("00:11:22:00:00:01", "GigabitEthernet0/4", ip="10.0.0.21"),
                              MacEntry("da:a1:19:00:00:05", "Gi0/2"), MacEntry("00:11:22:00:00:99", "Gi0/1")]
         self.assertEqual(self.changes(), [
-            "da:a1:19:00:00:05 (randomised address) appeared: sw1 Gi0/2",
-            "00:11:22:00:00:01 moved: sw1 Gi0/2 (10.0.0.21) -> sw1 GigabitEthernet0/4 (10.0.0.21)",
-            "00:11:22:00:00:02 left: sw1 Gi0/3"])
+            "da:a1:19:00:00:05 (randomised address) appeared. On sw1 Gi0/2 (desk 2)",
+            "00:11:22:00:00:01 (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/4 (desk 4)",
+            "00:11:22:00:00:02 left. On sw1 Gi0/3 (desk 3)"])
 
     def test_health_neighbors_and_restart(self):
         self.sw.uptime_seconds = 600
@@ -80,8 +135,8 @@ class CompareTest(unittest.TestCase):
         self.sw.spanning_tree[0].topology_changes = 9  # counts from zero after a restart
         self.sw.inventory[0].serial = "XYZ"
         text = "\n".join(self.changes())
-        for expected in ("restarted: up for 0h 10m", "core on Gi0/1 is gone", "Fan status changed: OK -> FAULTY",
-                         "Gi0/2 power changed: on -> faulty", "root changed: this switch ->", "C2960 XYZ was added"):
+        for expected in ("restarted. Up for 0h 10m", "core is gone. On Gi0/1 (desk 1)", "Fan status changed: OK -> FAULTY",
+                         "Gi0/2 (desk 2) power changed: on -> faulty", "root changed: this switch ->", "C2960 XYZ was added"):
             self.assertIn(expected, text)
         self.assertNotIn("topology changes", text)
 
@@ -92,7 +147,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual([describe(c) for c in compare(self.old, self.new)], ["sw2: 10.0.0.3 not found this time"])
         self.new.failures = [{"host": "10.0.0.3", "error": "timed out"}]
         self.assertEqual([describe(c) for c in compare(self.old, self.new)],
-                         ["sw2: 10.0.0.3 could not be scanned this time: timed out"])
+                         ["sw2: 10.0.0.3 could not be scanned this time. timed out"])
 
     def test_things_only_one_scan_read_are_not_changes(self):
         self.sw.mac_table, self.sw.environment, self.sw.poe, self.sw.spanning_tree, self.sw.inventory = [], [], [], [], []
@@ -132,12 +187,12 @@ class SavedTest(unittest.TestCase):
             self.assertIsNone(previous_scan(base / "2026-12-28_09-00-00"))
 
             compare_with(new, previous_scan(out))
-            self.assertIn("no changes since", change_rows(new)[0][3])
+            self.assertIn("no changes since", change_rows(new)[0][4])
             new.devices[0].interfaces[0].oper_status = "down"
             compare_with(new, previous_scan(out))
             write_reports(new, out)
-            self.assertIn("status changed,up,down", (out / "changes.csv").read_text(encoding="utf-8"))
-            self.assertIn("Gi0/1 status changed: up -> down", (out / "scan.log").read_text(encoding="utf-8"))
+            self.assertIn("info,Port,Gi0/1 (desk 1),went down", (out / "changes.csv").read_text(encoding="utf-8"))
+            self.assertIn("Gi0/1 (desk 1) went down", (out / "scan.log").read_text(encoding="utf-8"))
             self.assertEqual(Topology.from_dict(new.to_dict()).changes, new.changes)
 
     def test_no_repeated_columns(self):

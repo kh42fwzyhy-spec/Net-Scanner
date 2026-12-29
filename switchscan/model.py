@@ -26,6 +26,7 @@ class Interface:
     in_discards: int | None = None
     out_discards: int | None = None
     err_disabled: bool = False  # shut down by the switch itself after a fault (SSH scans only)
+    watch: str = ""  # why it should always be up: "listed" by the user, or an "uplink"; see watch.py
 
 
 @dataclass
@@ -198,6 +199,8 @@ class Change:
     change: str
     before: str = ""
     after: str = ""
+    details: str = ""
+    level: str = "info"  # or "warning"
 
 
 @dataclass

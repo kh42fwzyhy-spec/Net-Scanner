@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Callable
 
+from . import watch
 from .classify import INFRA, classify_neighbor
 from .health import check_summary, describe, has_errors, port_errors
 from .model import Device, Neighbor, Topology
@@ -49,6 +50,7 @@ class ScanOptions:
     collect_macs: bool = True
     collect_logs: bool = True  # read the switches' own log messages
     sweep: str = ""  # look up IPs: "auto" for this computer's subnet, or subnets; see sweep.py
+    watch_ports: str = ""  # ports that should always be up; see watch.py
     collect_health: bool = True  # temperature, PoE, spanning tree and inventory (SSH, Cisco)
     include_hosts: bool = False  # add servers/PCs (LLDP hosts and MAC/ARP endpoints) to the topology
     # Lets demo mode and tests swap in a fake SNMP walker / SSH collector.
@@ -232,6 +234,12 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
                 next_frontier[ip] = device_type
         frontier = next_frontier
 
+    for entry in watch.mark(devices, opts.watch_ports):
+        opts.progress(f"note: no scanned port matches '{entry}' in the list of ports that must stay up")
+    for d in devices:
+        for warning in watch.down_ports(d):
+            d.errors.append(warning)
+            opts.progress(f"warning: {d.id}: {warning}")
     fill_ips(devices, looked_up)
     if looked_up:
         entries = {m.mac: m.ip for d in devices for m in d.mac_table}

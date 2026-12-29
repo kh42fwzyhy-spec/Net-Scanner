@@ -212,6 +212,7 @@ Other useful options:
 - `--no-health` skips temperature, PoE, spanning tree and inventory.
 - `--find-ips` finds the IPs of devices the switches only know by MAC address. See
   [Finding IP addresses](#finding-ip-addresses).
+- `--must-be-up 4,12` warns when those ports are down. See [What changed](#what-changed).
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
 - `--timeout` and `--retries` tune SNMP for slow links.
@@ -229,6 +230,22 @@ restarted; ports that went up or down or changed speed, duplex, VLAN or descript
 counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and devices that
 appeared, left or moved to another port. Phones and tablets often use made-up MAC addresses that they
 change now and then; those are marked "randomised address".
+
+A cable being unplugged is one line, such as "Gi0/2 (Steam Deck) went down. Device 38:7c:76:3f:19:a0
+left." Speed and duplex are only reported while the link stays up, where a drop from 1000 to 100 can mean
+a bad cable (or a console going to sleep).
+
+Changes are **information** unless they need attention; those are marked as a **warning** and listed
+first: a port that should always be up going down, ports the switch shut down, growing error counters,
+hardware faults, restarts and lost switches. Ports that should always be up are:
+
+- links to other network equipment, and ports with "uplink" in their description, automatically;
+- the ones you list under **Ports that must stay up** in the app, or with `--must-be-up`. Give a port
+  number (`4`), name (`Gi0/12`) or word from its description (`NAS`), separated by commas. Put the switch
+  first to mean only that one (`core-sw1:4`). Listed ports also show under Problems whenever they're down.
+
+For the same reason, "link up/down" messages in the switch log are shown as information on other ports,
+although Cisco logs them as errors.
 
 Only things both scans read are compared. To keep comparing the same network, keep using the same scan
 name. The comparison reads the earlier `topology.json`, so `--format` must include `json`.
