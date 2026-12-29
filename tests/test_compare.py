@@ -228,9 +228,45 @@ class CompareTest(unittest.TestCase):
                 self.assertEqual(self.changes(), [f"Gi0/2 (desk 2) went down. Device {mac} (10.0.0.21) {expected}."])
 
         self.new.answered = {}
+        compare(self.old, self.new)
         forgotten = later(self.new)
         forgotten.devices[1].mac_table = [m for m in forgotten.devices[1].mac_table if m.mac != mac]
         self.assertEqual([describe(c) for c in compare(self.new, forgotten)], [])  # not reported a second time
+
+    def test_unplugged_device_is_reported_once_and_comes_back(self):
+        """Whether or not IPs were looked up, and though sw2 listed it all along."""
+        mac = "00:11:22:00:00:01"  # on Gi0/2
+        self.old.devices.append(Device(
+            "10.0.0.3", "ssh", sys_name="sw2", interfaces=[Interface(None, "Gi0/14", alias="to sw1", oper_status="up")],
+            neighbors=[Neighbor("CDP", "GigabitEthernet0/14", "sw1.home.arpa", "GigabitEthernet0/4", capabilities=["switch"])],
+            mac_table=[MacEntry(mac, "Gi0/14"), MacEntry("00:11:22:00:00:02", "Gi0/14")], uptime_seconds=100_000))
+        self.old.devices[0].neighbors.append(
+            Neighbor("CDP", "GigabitEthernet0/4", "sw2.home.arpa", "GigabitEthernet0/14", capabilities=["switch"]))
+        self.old.devices[0].poe = []
+
+        def next_scan(a: Topology, b: Topology) -> tuple[list[str], Topology]:
+            changes = [describe(c) for c in compare(a, b)]
+            return changes, Topology.from_dict(json.loads(json.dumps(b.to_dict())))
+
+        for answered in (None, {}):
+            with self.subTest(answered=answered):
+                first = later(self.old)
+                first.answered = answered
+                unplugged = later(first)
+                self.sw = unplugged.devices[0]
+                self.unplug(self.sw.interfaces[1])
+                changes, unplugged = next_scan(first, unplugged)
+                self.assertEqual(changes, [f"sw1: Gi0/2 (desk 2) went down. Device {mac} (10.0.0.21) left."])
+
+                changes, still_listed = next_scan(unplugged, later(unplugged))
+                self.assertEqual(changes, [])
+                forgotten = later(still_listed)
+                forgotten.devices[1].mac_table = [m for m in forgotten.devices[1].mac_table if m.mac != mac]
+                self.assertEqual(next_scan(still_listed, forgotten)[0], [])
+
+                back = later(first, 3)
+                self.assertEqual(next_scan(still_listed, back)[0],
+                                 [f"sw1: Gi0/2 (desk 2) came up. Device {mac} (10.0.0.21) appeared."])
 
     def test_quiet_devices_have_not_left(self):
         mac = "00:11:22:00:00:02"  # on Gi0/3

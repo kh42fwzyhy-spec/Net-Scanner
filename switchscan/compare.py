@@ -410,11 +410,20 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
                               details=f"On {where(e)}" + (f", {seen}" if seen else "")))
 
     answered_before, answered = old.answered or {}, new.answered or {}
-    # Its port went down, so a switch further along that still lists it just hasn't forgotten it yet
-    for mac in unplaced_after & before.keys():
-        link = links.get((before[mac].switch, norm_ifname(before[mac].port)))
-        if link and link.change == "went down":
+    # When its port went down, a switch further along that still lists it just hasn't forgotten it yet. That
+    # is remembered in ``already_left``, so that it isn't reported again, and can come back.
+    gone_before = set(old.already_left)
+    new.already_left = []
+    for mac in sorted(unplaced_after):
+        was = before.get(mac)
+        link = links.get((was.switch, norm_ifname(was.port))) if was else None
+        unplugged = link is not None and link.change == "went down"
+        if unplugged or (mac in gone_before and mac not in answered):
             del after[mac]
+            if mac not in answered:
+                new.already_left.append(mac)
+    for mac in gone_before:
+        before.pop(mac, None)
     for mac, e in after.items():
         was = before.get(mac)
         if norm_hostname(e.switch) not in comparable:
@@ -438,8 +447,6 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
     for mac, e in before.items():
         if mac in after or (e.switch and norm_hostname(e.switch) not in comparable):
             continue
-        if mac in unplaced_before and mac not in answered and old.answered is not None and mac not in answered_before:
-            continue  # only a leftover entry on the link between switches: it was already gone
         port = (e.switch, norm_ifname(e.port))
         unplugged = port in links and links[port].change == "went down"
         if mac not in answered:

@@ -285,7 +285,7 @@ def to_html(topo: Topology) -> str:
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
         d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
-    del data["seen_before"], data["last_ips"], data["answered"], data["quiet"]  # only used for comparing
+    del data["seen_before"], data["last_ips"], data["answered"], data["quiet"], data["already_left"]  # only used for comparing
     data["change_rows"] = change_sentences(topo)
     data["compared_with"] = local_time(topo.compared_with)
     data["health_columns"] = {title: columns for title, (_, columns, _) in HEALTH_TABLES.items()
