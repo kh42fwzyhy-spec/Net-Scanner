@@ -17,9 +17,19 @@ save the same files.
   `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1`, which creates
   `dist\switchscan.exe`.
 
-The app isn't code-signed, so Windows SmartScreen may warn the first time: choose **More info > Run
-anyway**. With Python and the packages from [Setup](#setup) installed, `python -m switchscan.gui`
-starts the same app without building anything.
+The app isn't code-signed, so Windows may object to it:
+
+- **SmartScreen** ("Windows protected your PC"): choose **More info > Run anyway**.
+- **Smart App Control** (Windows 11) blocks it with no way to allow a single app. Run it through Python
+  instead, which leaves the protection on. Install Python 3.10+ from python.org, download this
+  repository, and in the folder that contains `pyproject.toml` run:
+
+  ```powershell
+  py -m pip install .
+  py -m switchscan.gui
+  ```
+
+  After that, only the second command is needed. To update, download the code again and repeat both.
 
 1. Enter a switch address, choose how to log in, and press **Scan**. **Try the demo** scans a built-in
    simulated network instead.
