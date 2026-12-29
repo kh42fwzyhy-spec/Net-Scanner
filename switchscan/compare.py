@@ -300,10 +300,15 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
     def located(topo: Topology):
         with_macs = {norm_hostname(d.id) for d in topo.devices if d.mac_table}
         alias = {k.lower(): d.id for d in topo.devices for k in (d.chassis_id, norm_hostname(d.sys_name)) if k}
-        return {e.mac: e for e in locate_endpoints(topo.devices, alias)}, with_macs
+        # Ports between two scanned switches. A device seen only there is plugged in somewhere else: it
+        # joined between the scans of the two switches, or one of them had already forgotten it.
+        between = {(d.id, norm_ifname(n.local_port)) for d in topo.devices for n in d.neighbors
+                   if any(k and k.lower() in alias for k in (n.remote_chassis_id, norm_hostname(n.remote_name)))}
+        found = {e.mac: e for e in locate_endpoints(topo.devices, alias)}
+        return found, {mac for mac, e in found.items() if (e.switch, norm_ifname(e.port)) in between}, with_macs
 
-    before, had = located(old)
-    after, have = located(new)
+    before, unplaced_before, had = located(old)
+    after, unplaced_after, have = located(new)
     comparable = common & had & have  # switches whose MAC table was read both times
 
     def where(e) -> str:
@@ -319,8 +324,12 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
 
     out = []
 
-    def report(mac: str, e, what: str, link_state: str, last_seen: str = "") -> None:
+    def report(mac: str, e, what: str, link_state: str, last_seen: str = "", unplaced: bool = False) -> None:
         seen = f"last seen {local_time(last_seen)}" if last_seen else ""
+        if unplaced:
+            out.append(Change(e.switch, "Device", device(mac, e), what,
+                              details="Port not known: only seen on the link between switches" + (f", {seen}" if seen else "")))
+            return
         link = links.get((e.switch, norm_ifname(e.port)))
         if link and link.change == link_state:
             link.notes.append(f"Device {device(mac, e)} {what}" + (f" ({seen})" if seen else ""))
@@ -335,16 +344,17 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
         if was is None:
             last_seen = new.seen_before.get(mac, "")
             if last_seen and last_seen <= old.scanned_at:
-                report(mac, e, "came back", "came up", last_seen)
+                report(mac, e, "came back", "came up", last_seen, unplaced=mac in unplaced_after)
             else:
                 report(mac, e, "appeared for the first time" if new.seen_before and not last_seen else "appeared",
-                       "came up")
+                       "came up", unplaced=mac in unplaced_after)
         elif norm_hostname(was.switch) in comparable:
-            if (was.switch, norm_ifname(was.port)) != (e.switch, norm_ifname(e.port)):
+            placed = mac not in unplaced_before and mac not in unplaced_after
+            if placed and (was.switch, norm_ifname(was.port)) != (e.switch, norm_ifname(e.port)):
                 out.append(Change(e.switch, "Device", device(mac, e), "moved", where(was), where(e)))
             elif was.ip and e.ip and was.ip != e.ip:
                 out.append(Change(e.switch, "Device", device(mac, e), "IP address changed", was.ip, e.ip))
     for mac, e in before.items():
         if mac not in after and norm_hostname(e.switch) in comparable:
-            report(mac, e, "left", "went down")
+            report(mac, e, "left", "went down", unplaced=mac in unplaced_before)
     return out

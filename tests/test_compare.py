@@ -179,6 +179,40 @@ class CompareTest(unittest.TestCase):
         self.assertEqual([(c.switch, c.change) for c in compare(old, new)], [("access-sw1", "appeared")])
 
 
+    def test_device_seen_only_on_the_link_between_switches(self):
+        """Its port isn't known then, so finding it later isn't a move."""
+        mac = "00:11:22:00:00:01"
+        self.old.devices.append(Device(
+            "10.0.0.3", "ssh", sys_name="sw2", interfaces=[Interface(None, "Gi0/14", alias="to sw1", oper_status="up")],
+            neighbors=[Neighbor("CDP", "GigabitEthernet0/14", "sw1.home.arpa", "GigabitEthernet0/4", capabilities=["switch"])],
+            mac_table=[MacEntry(mac, "Gi0/14", ip="10.0.0.21"), MacEntry("00:11:22:00:00:02", "Gi0/14")]))
+        self.old.devices[1].uptime_seconds = 100_000
+        self.old.devices[0].neighbors.append(
+            Neighbor("CDP", "GigabitEthernet0/4", "sw2.home.arpa", "GigabitEthernet0/14", capabilities=["switch"]))
+        placed, unplaced = later(self.old), later(self.old)
+        unplaced.devices[0].mac_table = [m for m in unplaced.devices[0].mac_table if m.mac != mac]
+        absent = later(unplaced)
+        absent.devices[1].mac_table = [m for m in absent.devices[1].mac_table if m.mac != mac]
+
+        def found(a: Topology, b: Topology) -> list[str]:
+            return [describe(c) for c in compare(a, b)]
+
+        self.assertEqual(found(unplaced, placed), [])
+        self.assertEqual(found(placed, unplaced), [])
+        self.assertEqual(found(absent, unplaced), [
+            f"sw2: {mac} (10.0.0.21) appeared. Port not known: only seen on the link between switches"])
+        self.assertEqual(found(unplaced, absent), [
+            f"sw2: {mac} (10.0.0.21) left. Port not known: only seen on the link between switches"])
+        moved = later(self.old)
+        next(m for m in moved.devices[0].mac_table if m.mac == mac).port = "Gi0/3"
+        self.assertEqual(found(self.old, moved), [
+            f"sw1: {mac} (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/3 (desk 3)"])
+
+    def test_moving_towards_a_switch_that_was_not_scanned_is_a_move(self):
+        next(m for m in self.sw.mac_table if m.mac == "00:11:22:00:00:02").port = "Gi0/1"  # leads to "core"
+        self.assertEqual(self.changes(), ["00:11:22:00:00:02 moved: sw1 Gi0/3 (desk 3) -> sw1 Gi0/1 (desk 1)"])
+
+
 class SavedTest(unittest.TestCase):
     def setUp(self):
         self.old = network()
