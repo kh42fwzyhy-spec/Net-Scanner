@@ -10,7 +10,8 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from .health import port_errors, severity_name
+from .health import check_summary, port_errors, severity_name
+from .logtime import display
 from .model import Topology
 from .util import norm_hostname, norm_ifname
 
@@ -66,7 +67,7 @@ def port_summary(device) -> list[dict]:
     for i in device.interfaces:
         rows.append({
             "port": i.name, "description": i.alias, "type": i.type,
-            "admin": i.admin_status, "oper": i.oper_status, "speed_mbps": i.speed_mbps,
+            "admin": i.admin_status, "oper": i.oper_status, "speed_mbps": i.speed_mbps, "duplex": i.duplex,
             "vlan": i.vlan, "neighbors": "; ".join(neigh.get(i.name, {}).values()),
             "mac_count": macs.get(i.name, 0), "ips": ", ".join(ips.get(i.name, [])[:5]),
         })
@@ -75,16 +76,46 @@ def port_summary(device) -> list[dict]:
 
 PORT_ERROR_COLUMNS = ["port", "description", "oper", "err_disabled", "in_errors", "crc_errors", "out_errors",
                       "in_discards", "out_discards"]
-LOG_COLUMNS = ["time", "severity", "code", "port", "message"]
+LOG_COLUMNS = ["time", "severity", "code", "port", "message", "switch_time"]
 
 
 def port_error_rows(device) -> list[list]:
+    if not port_errors(device):  # say so, rather than leave an empty table that could mean a failed scan
+        return [["", check_summary(device), *[""] * 7]]
     return [[i.name, i.alias, i.oper_status, "yes" if i.err_disabled else "", i.in_errors, i.crc_errors,
              i.out_errors, i.in_discards, i.out_discards] for i in port_errors(device)]
 
 
 def log_rows(device) -> list[list]:
-    return [[e.time, severity_name(e.severity), e.code, e.port, e.message] for e in device.log]
+    return [[display(e), severity_name(e.severity), e.code, e.port, e.message, e.time] for e in device.log]
+
+
+HEALTH_TABLES = {  # title -> (file name, columns, rows of one device); read over SSH only
+    "Environment": ("environment", ["Item", "Reading", "Status"],
+                    lambda d: [[r.item, r.reading, r.status] for r in d.environment]),
+    "PoE": ("poe", ["Port", "Admin", "Status", "Watts", "Max watts", "Device", "Class"],
+            lambda d: [[p.port, p.admin, p.oper, p.watts, p.max_watts, p.device, p.poe_class] for p in d.poe]),
+    "Spanning tree": ("spanning_tree",
+                      ["VLAN", "Protocol", "Root", "Root port", "Topology changes", "Last change", "Change came from",
+                       "Blocked ports", "Inconsistent ports"],
+                      lambda d: [[s.instance, s.protocol, s.root, s.root_port, s.topology_changes,
+                                  f"{s.last_change} before scan" if s.last_change else "", s.last_change_port,
+                                  ", ".join(s.blocked_ports), ", ".join(s.inconsistent_ports)]
+                                 for s in d.spanning_tree]),
+    "Inventory": ("inventory", ["Name", "Description", "Model", "Version", "Serial number"],
+                  lambda d: [[i.name, i.description, i.model, i.version, i.serial] for i in d.inventory]),
+}
+
+
+def _write_health(out_dir: Path, devices, with_device: bool) -> list[Path]:
+    """The hardware tables that have anything in them."""
+    written = []
+    for file_name, columns, rows_of in HEALTH_TABLES.values():
+        rows = [([d.id] if with_device else []) + r for d in devices for r in rows_of(d)]
+        if rows:
+            header = (["device"] if with_device else []) + [c.lower().replace(" ", "_") for c in columns]
+            written.append(_write_csv(out_dir / f"{file_name}.csv", header, rows))
+    return written
 
 
 def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
@@ -93,7 +124,7 @@ def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
                    ([e.mac, e.ip, e.vlan, e.switch, e.port, "yes" if e.edge else "no", e.neighbor]
                     for e in topo.endpoints)),
     ] if topo.include_hosts else []
-    return endpoints + [
+    return endpoints + _write_health(out_dir, topo.devices, True) + [
         _write_csv(out_dir / "links.csv", ["device_a", "port_a", "device_b", "port_b", "protocols"],
                    ([l.a, l.a_port, l.b, l.b_port, "+".join(l.protocols)] for l in topo.links)),
         _write_csv(out_dir / "neighbors.csv",
@@ -107,7 +138,7 @@ def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
         _write_csv(out_dir / "arp.csv", ["device", "ip", "mac", "interface"],
                    ([d.id, a.ip, a.mac, a.interface] for d in topo.devices for a in d.arp)),
         _write_csv(out_dir / "ports.csv",
-                   ["device", "port", "description", "type", "admin", "oper", "speed_mbps", "vlan",
+                   ["device", "port", "description", "type", "admin", "oper", "speed_mbps", "duplex", "vlan",
                     "neighbors", "mac_count", "ips"],
                    ([d.id, *r.values()] for d in topo.devices for r in port_summary(d))),
         _write_csv(out_dir / "port_errors.csv", ["device", *PORT_ERROR_COLUMNS],
@@ -166,14 +197,14 @@ def write_switch_folders(topo: Topology, out_dir: Path) -> list[Path]:
         written.append(p)
         written += [
             _write_csv(sw / "ports.csv",
-                       ["port", "description", "type", "admin", "oper", "speed_mbps", "vlan",
+                       ["port", "description", "type", "admin", "oper", "speed_mbps", "duplex", "vlan",
                         "neighbors", "mac_count", "ips"],
                        (r.values() for r in port_summary(d))),
             _write_csv(sw / "interfaces.csv",
                        ["ifindex", "name", "description", "alias", "type", "speed_mbps", "admin", "oper",
-                        "mac", "vlan"],
+                        "mac", "vlan", "duplex"],
                        ([i.index, i.name, i.description, i.alias, i.type, i.speed_mbps, i.admin_status,
-                         i.oper_status, i.mac, i.vlan] for i in d.interfaces)),
+                         i.oper_status, i.mac, i.vlan, i.duplex] for i in d.interfaces)),
             _write_csv(sw / "neighbors.csv",
                        ["protocol", "local_port", "remote_name", "remote_port", "remote_port_description",
                         "remote_mgmt_ip", "remote_chassis_id", "remote_platform", "capabilities"],
@@ -188,6 +219,7 @@ def write_switch_folders(topo: Topology, out_dir: Path) -> list[Path]:
             _write_csv(sw / "port_errors.csv", PORT_ERROR_COLUMNS, port_error_rows(d)),
             _write_csv(sw / "switch_log.csv", LOG_COLUMNS, log_rows(d)),
         ]
+        written += _write_health(sw, [d], False)
         if d.raw_output:  # SSH: keep the switch's own command output too
             cli = sw / "cli"
             cli.mkdir(exist_ok=True)
@@ -222,6 +254,9 @@ def to_html(topo: Topology) -> str:
         d["ports"] = port_summary(dev)
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
+        d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
+    data["health_columns"] = {title: columns for title, (_, columns, _) in HEALTH_TABLES.items()
+                              if any(d["health"][title] for d in data["devices"])}
     payload = json.dumps(data).replace("</", "<\\/")
     return _HTML.replace("/*__DATA__*/null", payload)
 
@@ -513,25 +548,27 @@ function select(n) {
   const rows = [["Name", n.label], ["Mgmt IP", n.mgmt_ip], ["Platform", n.platform],
                 ["Capabilities", (n.capabilities || []).join(", ")]];
   if (dev) rows.push(["Location", dev.location], ["Uptime", fmtUptime(dev.uptime_seconds)],
-                     ["Chassis ID", dev.chassis_id], ["Interfaces", dev.interfaces.length],
+                     ["Chassis ID", dev.chassis_id],
+                     ["Serial number", (dev.inventory.find(i => i.serial) || {}).serial], ["Interfaces", dev.interfaces.length],
                      ["MACs learned", dev.mac_table.length], ["Collected via", dev.collected_via]);
   $("#detail").innerHTML = `<h2>${esc(n.label)}</h2><dl>` +
     rows.filter(r => r[1] !== "" && r[1] != null).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("") +
     `</dl><h2 style="margin-top:14px">Links</h2>` + (conns.length ? "<ul>" + conns.map(c => `<li class="mono">${c}</li>`).join("") + "</ul>" : "<p class='muted'>None</p>") +
-    (dev && dev.errors.length ? `<h2>Warnings</h2><ul>${dev.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "");
+    (dev && dev.errors.length ? `<h2>Warnings</h2><ul>${dev.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "") +
+    (dev && dev.notices.length ? `<h2>Notes</h2><ul>${dev.notices.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "");
   if (dev) { $("#device").value = DATA.devices.indexOf(dev); renderTable(); }
 }
 
 // ---- tables ----------------------------------------------------------
 const TABS = {
-  Ports: d => [["Port", "Description", "Status", "Speed", "VLAN", "Neighbor", "MACs", "IPs"],
+  Ports: d => [["Port", "Description", "Status", "Speed", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
     d.ports.map(p => [p.port, p.description,
       {html: `<span class="${p.oper === "up" ? "up" : "down"}">${esc(p.admin === "down" ? "disabled" : p.oper)}</span>`, v: p.oper},
       p.speed_mbps ? (p.speed_mbps >= 1000 ? p.speed_mbps / 1000 + "G" : p.speed_mbps + "M") : "",
-      p.vlan, p.neighbors, p.mac_count, p.ips])],
+      p.duplex, p.vlan, p.neighbors, p.mac_count, p.ips])],
   "Port errors": d => [["Port", "Description", "Status", "Err-disabled", "Input errors", "CRC", "Output errors",
     "Input discards", "Output discards"], d.port_errors],
-  "Switch log": d => [["Time", "Severity", "Code", "Port", "Message"], d.log_rows],
+  "Switch log": d => [["Time", "Severity", "Code", "Port", "Message", "Switch's own time"], d.log_rows],
   Neighbors: d => [["Local port", "Protocol", "Remote name", "Remote port", "Mgmt IP", "Chassis ID", "Platform", "Capabilities"],
     d.neighbors.map(n => [n.local_port, n.protocol, n.remote_name, n.remote_port, n.remote_mgmt_ip,
       {mono: n.remote_chassis_id}, n.remote_platform || (n.remote_description || "").split("\n")[0].slice(0, 60), n.capabilities.join(", ")])],
@@ -546,6 +583,7 @@ const TABS = {
   Links: () => [["Device A", "Port A", "Device B", "Port B", "Learned via"],
     DATA.links.map(l => [l.a, l.a_port, l.b, l.b_port, l.protocols.join(" + ")])],
 };
+for (const [t, cols] of Object.entries(DATA.health_columns)) TABS[t] = d => [cols, d.health[t]];
 if (!DATA.include_hosts) delete TABS["Host computers"];
 let tab = "Ports", sortCol = null, sortDir = 1;
 $("#device").innerHTML = DATA.devices.map((d, i) => `<option value="${i}">${esc(d.sys_name || d.host)}</option>`).join("");

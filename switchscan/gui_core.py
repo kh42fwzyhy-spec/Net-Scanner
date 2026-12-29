@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .classify import AP, HOST, INFRA, PHONE, classify
 from .model import Node, Topology
-from .report import log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
+from .report import HEALTH_TABLES, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import SnmpCredentials
 
@@ -59,6 +59,7 @@ class FormSettings:
     include_hosts: bool = False
     collect_macs: bool = True
     collect_logs: bool = True
+    collect_health: bool = True
     max_devices: str = "50"
     snmp_port: str = "161"
     ssh_port: str = "22"
@@ -137,7 +138,8 @@ def build_options(s: FormSettings, secrets: Secrets) -> ScanOptions:
     opts = ScanOptions(
         depth=UNLIMITED if s.crawl else 0,
         max_devices=_number(s.max_devices, "Maximum switches", int, 1, 5000),
-        collect_macs=s.collect_macs, collect_logs=s.collect_logs, include_hosts=s.include_hosts,
+        collect_macs=s.collect_macs, collect_logs=s.collect_logs,
+        collect_health=s.collect_health, include_hosts=s.include_hosts,
     )
     if s.method == "ssh":
         if not s.ssh_user.strip():
@@ -262,11 +264,13 @@ def load_topology(path: Path) -> Topology:
 # --- tables ------------------------------------------------------------------
 
 TABLES: dict[str, list[str]] = {
-    "Switches": ["Switch", "Address", "Ports up", "Ports", "Neighbors", "MACs", "VLANs", "Location", "Description"],
-    "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "VLAN", "Neighbor", "MACs", "IPs"],
+    "Switches": ["Switch", "Address", "Ports up", "Ports", "Neighbors", "MACs", "VLANs", "Uptime",
+                 "Serial number", "Location", "Description"],
+    "Ports": ["Switch", "Port", "Description", "Admin", "Status", "Mbps", "Duplex", "VLAN", "Neighbor", "MACs", "IPs"],
     "Port errors": ["Switch", "Port", "Description", "Status", "Err-disabled", "Input errors", "CRC",
                     "Output errors", "Input discards", "Output discards"],
-    "Switch logs": ["Switch", "Time", "Severity", "Code", "Port", "Message"],
+    "Switch logs": ["Switch", "Time", "Severity", "Code", "Port", "Message", "Switch's own time"],
+    **{title: ["Switch", *columns] for title, (_, columns, _) in HEALTH_TABLES.items()},
     "Links": ["Device A", "Port A", "Device B", "Port B", "Seen by"],
     "Neighbors": ["Switch", "Port", "Protocol", "Neighbor", "Neighbor port", "Address", "Platform", "Capabilities"],
     "MAC table": ["Switch", "Port", "VLAN", "MAC", "IP", "Status"],
@@ -281,19 +285,28 @@ def _first_line(text: str) -> str:
     return text.strip().splitlines()[0] if text.strip() else ""
 
 
+def format_uptime(seconds: int | None) -> str:
+    if seconds is None:
+        return ""
+    return f"{seconds // 86400}d {seconds // 3600 % 24:02}h {seconds // 60 % 60:02}m"
+
+
 def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
     devs = topo.devices
     if table == "Switches":
         rows = [(d.id, d.host, sum(i.oper_status == "up" for i in d.interfaces), len(d.interfaces),
-                 len(d.neighbors), len(d.mac_table), len(d.vlans), d.location, _first_line(d.sys_descr))
+                 len(d.neighbors), len(d.mac_table), len(d.vlans), format_uptime(d.uptime_seconds),
+                 d.serial, d.location, _first_line(d.sys_descr))
                 for d in devs]
     elif table == "Ports":
-        rows = [(d.id, p["port"], p["description"], p["admin"], p["oper"], p["speed_mbps"], p["vlan"],
-                 p["neighbors"], p["mac_count"], p["ips"]) for d in devs for p in port_summary(d)]
+        rows = [(d.id, p["port"], p["description"], p["admin"], p["oper"], p["speed_mbps"],
+                 p["duplex"], p["vlan"], p["neighbors"], p["mac_count"], p["ips"]) for d in devs for p in port_summary(d)]
     elif table == "Port errors":
         rows = [(d.id, *r) for d in devs for r in port_error_rows(d)]
     elif table == "Switch logs":
         rows = [(d.id, *r) for d in devs for r in log_rows(d)]
+    elif table in HEALTH_TABLES:
+        rows = [(d.id, *r) for d in devs for r in HEALTH_TABLES[table][2](d)]
     elif table == "Links":
         rows = [(l.a, l.a_port, l.b, l.b_port, " + ".join(l.protocols)) for l in topo.links]
     elif table == "Neighbors":
@@ -315,6 +328,7 @@ def table_rows(topo: Topology, table: str) -> list[tuple[str, ...]]:
             skipped = f["error"].startswith("not scanned: ")
             rows.append((f["host"], "Skipped" if skipped else "Failed", f["error"].removeprefix("not scanned: ")))
         rows += [(d.id, "Warning", e) for d in devs for e in d.errors]
+        rows += [(d.id, "Notice", n) for d in devs for n in d.notices]
     else:
         raise KeyError(table)
     return [tuple("" if v is None else str(v) for v in row) for row in rows]

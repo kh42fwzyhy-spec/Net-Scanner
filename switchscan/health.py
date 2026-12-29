@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from .model import Device, Interface, LogEntry
-from .util import norm_ifname
+from .util import fmt_mac, norm_ifname
 
 MAX_LOG_ENTRIES = 1000  # newest messages kept per switch
 SEVERITIES = ["emergency", "alert", "critical", "error", "warning", "notice", "info", "debug"]
@@ -26,23 +26,30 @@ _COUNTER_PATTERNS = {
     # NX-OS and EOS say "output discard(s)", IOS "Total output drops: N"
     "out_discards": r"(\d+) output discards?\b|Total output drops: (\d+)",
 }
+_DESCRIPTION = re.compile(r"\s*(?:Port )?Description(?::| is)\s*(.*?)\s*$", re.I)
+_MAC = re.compile(r"\baddress(?: is|:) ([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})\b", re.I)
 _MESSAGE = re.compile(r"%([A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*-([0-7])-[A-Z0-9_]+):\s*(.*)")
 _TIMESTAMP = re.compile(
-    r"(?:\d{4} )?[A-Z][a-z]{2} +\d{1,2} (?:\d{4} )?\d{1,2}:\d\d:\d\d(?:\.\d+)?(?: [A-Z]{2,5}(?=:))?"
+    r"\*?(?:\d{4} )?[A-Z][a-z]{2} +\d{1,2} (?:\d{4} )?\d{1,2}:\d\d:\d\d(?:\.\d+)?(?: [A-Z]{2,5}(?=:))?"
     r"|\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-][\d:]+)?"
     r"|\d+[ywdh]\d+[wdhm]|\d{1,3}:\d\d(?::\d\d)?")  # IOS without a clock: uptime
 _INTERFACE = re.compile(r"[A-Za-z][A-Za-z-]*\d+(?:/\d+)*")
 
 
-def parse_counters(text: str) -> dict[str, dict[str, int]]:
-    """Normalised port name -> counters, from ``show interface(s)`` on IOS, NX-OS or EOS."""
-    ports: dict[str, dict[str, int]] = {}
-    current: dict[str, int] | None = None
+def parse_interfaces(text: str) -> dict[str, dict]:
+    """Normalised port name -> Interface fields (counters, MAC, full description), from ``show interface(s)`` on IOS, NX-OS or EOS."""
+    ports: dict[str, dict] = {}
+    current: dict | None = None
     for line in text.splitlines():
         header = re.match(r"(\S+) is \S", line)
         if header:
             current = ports.setdefault(norm_ifname(header.group(1)), {})
-        elif current is not None and line[:1].isspace() and not re.match(r"\s*(Port )?Description:", line, re.I):
+        elif current is not None and (description := _DESCRIPTION.match(line)):
+            current["alias"] = description.group(1).strip('"')
+        elif current is not None and line[:1].isspace():
+            mac = _MAC.search(line)
+            if mac:
+                current.setdefault("mac", fmt_mac(mac.group(1)))
             squeezed = " ".join(line.split())
             for name, pattern in _COUNTER_PATTERNS.items():
                 m = re.search(pattern, squeezed)
@@ -87,6 +94,14 @@ def port_errors(device: Device) -> list[Interface]:
     bad = [i for i in device.interfaces if has_errors(i) or i.in_discards or i.out_discards]
     return sorted(bad, key=lambda i: (i.err_disabled, (i.in_errors or 0) + (i.out_errors or 0),
                                       (i.in_discards or 0) + (i.out_discards or 0)), reverse=True)
+
+
+def check_summary(device: Device) -> str:
+    """Says whether "no port errors" means a clean switch or one that didn't report."""
+    checked = [i for i in device.interfaces if i.in_errors is not None]
+    if not checked:
+        return "error counters could not be read"
+    return f"{len(checked)} ports checked, {sum(has_errors(i) for i in device.interfaces)} with errors"
 
 
 def describe(i: Interface) -> str:

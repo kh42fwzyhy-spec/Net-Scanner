@@ -35,7 +35,7 @@ The app isn't code-signed, so Windows may object to it:
    simulated network instead.
 2. **Map** shows the topology. Drag to pan, use the wheel to zoom, drag devices to rearrange them,
    click one for details, and double-click a scanned switch to see its ports.
-3. The other tabs list switches, ports, port errors, switch logs, links, neighbors, MAC and ARP tables, VLANs, and anything that
+3. The other tabs list switches, ports, health (port errors, temperature, PoE, spanning tree, inventory), switch logs, links, neighbors, MAC and ARP tables, VLANs, and anything that
    went wrong. Click a heading to sort, type to filter, and press Ctrl+C to copy rows into Excel.
 4. Every scan is saved automatically under `Documents\switchscan` (you can change the folder).
    **Open HTML report** and **Open folder** go to the saved files, and **File > Open saved scan**
@@ -59,6 +59,7 @@ scan-output/
       core-sw1/
         device.json  ports.csv  interfaces.csv  neighbors.csv  mac_table.csv  arp.csv  vlans.csv
         port_errors.csv  switch_log.csv
+        environment.csv  poe.csv  spanning_tree.csv  inventory.csv  (Cisco over SSH)
         cli/          (SSH scans only: the raw output of each show command)
       access-sw1/
       access-sw2/
@@ -72,8 +73,9 @@ kept.
 | `topology.html` | Interactive diagram plus searchable tables (ports, neighbors, MACs, ARP, VLANs, links, and host computers with `--hosts`). Open it in any browser. It works offline. |
 | `topology.json` | Everything collected, for scripts and other tools |
 | `links.csv`, `neighbors.csv`, `ports.csv`, `mac_table.csv`, `arp.csv` | Tables for the whole topology that you can open in Excel |
-| `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first |
+| `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first. A switch with none gets one row saying how many ports were checked |
 | `switch_logs.csv` | The switches' own log messages, with the port each one is about |
+| `environment.csv`, `poe.csv`, `spanning_tree.csv`, `inventory.csv` | Hardware health: see [below](#hardware-health) (Cisco over SSH) |
 | `scan.log` | What the scan did and when, including warnings, failures and the ports with errors |
 | `endpoints.csv` | Which switch port each host computer is plugged into (only with `--hosts`) |
 | `topology.dot` | Graphviz diagram (`dot -Tsvg topology.dot -o topology.svg`) |
@@ -205,6 +207,7 @@ Other useful options:
 - `-n NAME` names the topology up front, so it isn't asked for after the scan.
 - `--no-mac` skips the MAC table, which is faster on large switches.
 - `--no-logs` skips the switches' own log messages.
+- `--no-health` skips temperature, PoE, spanning tree and inventory.
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
 - `--timeout` and `--retries` tune SNMP for slow links.
@@ -231,6 +234,25 @@ It also reads up to 1,000 of the newest messages from each switch's log. SSH giv
 - **SNMP** can read the log only on Cisco switches, which by default keep just the last message there
   (`logging history size 500` on the switch keeps more). It can't tell that a port is err-disabled.
 
+**Log times** are converted to the time zone of the computer running the scan, with the switch's own
+text kept beside them. IOS writes UTC without a label unless `service timestamps log datetime localtime`
+is set, so unlabelled IOS times are read as UTC; the scan checks that one setting
+(`show running-config | include service timestamps`) and `show clock` to be sure. Times it can't pin
+down, such as those logged before the clock was set, are left as the switch wrote them.
+
+## Hardware health
+
+Over SSH, scans of Cisco switches also read:
+
+- **Environment**: temperature, fans, power supplies and the PoE budget (IOS and IOS-XE).
+- **PoE**: the power each port delivers, and to what (IOS and IOS-XE).
+- **Spanning tree**: the root, topology changes and where the last one came from, and blocked or
+  inconsistent ports, per VLAN (IOS, IOS-XE and NX-OS).
+- **Inventory**: models and serial numbers of the switch and its modules (IOS, IOS-XE and NX-OS).
+
+Faults, such as a failed fan or a faulty PoE port, are listed as warnings, and so is a link where two
+scanned switches disagree on duplex. Commands a model doesn't have are listed as notes, not errors.
+
 ## What it reads
 
 **SNMP** (read-only; it never writes to the switch):
@@ -248,8 +270,10 @@ It also reads up to 1,000 of the newest messages from each switch's log. SSH giv
 | IP ↔ MAC | IP-MIB ARP tables |
 
 **SSH**: `show version`, `show interfaces status`, `show lldp neighbors detail`,
-`show cdp neighbors detail`, `show mac address-table`, `show ip arp`, `show vlan`, `show interfaces`
-and `show logging`. The output is parsed with the ntc-templates TextFSM library, except the last two.
+`show cdp neighbors detail`, `show mac address-table`, `show ip arp`, `show vlan`, `show interfaces`,
+`show logging`, `show clock` and, on Cisco, `show env all`, `show power inline`,
+`show spanning-tree detail` and `show inventory`. The first seven are parsed with the ntc-templates
+TextFSM library.
 
 ### Older Cisco switches (2960, 3560, 3560-CX, 3750 and similar)
 
@@ -260,12 +284,12 @@ Choose **Cisco IOS** (`--ssh cisco_ios`). These switches work without any extra 
   and the `ssh-rsa` host key. Current versions of the SSH library switchscan uses (paramiko) have
   removed these, so a plain connection fails with "Incompatible ssh peer". switchscan adds them back
   as a last resort: a switch that supports modern algorithms still gets modern ones, and the SHA-1
-  ones are only used when a switch offers nothing newer. When that happens, the scan notes it as a
-  warning for that switch, because the switch's SSH could use an upgrade.
+  ones are only used when a switch offers nothing newer. When that happens, the scan adds a
+  note for that switch, because the switch's SSH could use an upgrade.
 - **Slow CPUs.** Logins and long MAC tables get extra time.
 - **IOS 12.x commands.** If `show mac address-table` is rejected, `show mac-address-table` is used
   instead.
-- **No LLDP.** Many older switches only run CDP. "LLDP is not enabled" is shown as a warning and
+- **No LLDP.** Many older switches only run CDP. "LLDP is not enabled" is shown as a note and
   CDP is used for neighbors.
 
 Not supported: switches that only allow SSH version 1 or Telnet. Run `ip ssh version 2` on the

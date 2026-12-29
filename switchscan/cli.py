@@ -81,6 +81,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="never try more than this many switches in one scan (default: %(default)s)")
     p.add_argument("--no-mac", action="store_true", help="skip the MAC address table (faster on big switches)")
     p.add_argument("--no-logs", action="store_true", help="skip the switches' own log messages")
+    p.add_argument("--no-health", action="store_true",
+                   help="skip temperature, PoE, spanning tree and inventory (read over SSH)")
     p.add_argument("--no-prompt", action="store_true",
                    help="never prompt; use command-line options, environment variables and defaults only")
 
@@ -296,6 +298,7 @@ def describe_crawl(depth: int, max_devices: int) -> str:
 def build_options(args: argparse.Namespace, prompter: Prompter | None = None) -> tuple[ScanOptions, str]:
     opts = ScanOptions(
         max_devices=args.max_devices, collect_macs=not args.no_mac, collect_logs=not args.no_logs,
+        collect_health=not args.no_health,
         snmp_port=args.port, timeout=args.timeout, retries=args.retries,
         progress=lambda msg: print(msg, file=sys.stderr, flush=True),
     )
@@ -370,6 +373,8 @@ def main(argv=None) -> int:
     for d in topo.devices:
         for e in d.errors:
             print(f"  warning ({d.id}): {e}")
+        for n in d.notices:
+            print(f"  note ({d.id}): {n}")
     print(f"\nsaved '{name}' to {out_dir}")
     for path in written:
         if path.parent == out_dir:

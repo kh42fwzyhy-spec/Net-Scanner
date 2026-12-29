@@ -35,6 +35,7 @@ from .gui_core import (
 )
 from .health import has_errors
 from .model import Topology
+from .report import HEALTH_TABLES
 
 AUTH_CHOICES = [("sha", "SHA-1"), ("sha224", "SHA-224"), ("sha256", "SHA-256"), ("sha384", "SHA-384"),
                 ("sha512", "SHA-512"), ("md5", "MD5"), ("none", "None")]
@@ -47,6 +48,7 @@ CATEGORIES = {  # map colours: category -> (fill, legend text)
     "host": ("#a35c12", "End device"),
 }
 ALL_SWITCHES = "All switches"
+HEALTH_TABS = ("Port errors", *HEALTH_TABLES)
 MAX_ROWS = 5000  # rows shown at once in a table; filtering searches all of them
 
 
@@ -82,6 +84,7 @@ class Table(ttk.Frame):
     def __init__(self, parent, columns: list[str], px):
         super().__init__(parent)
         self.columns, self.rows, self.shown = columns, [], []
+        self.empty_text = "0 rows"
         self._sort: tuple[int, bool] | None = None
         self._pending = None
 
@@ -162,7 +165,7 @@ class Table(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         for i, row in enumerate(self.shown):
             self.tree.insert("", "end", iid=str(i), values=row)
-        text = f"{len(self.rows):,} rows"
+        text = f"{len(self.rows):,} rows" if self.rows else self.empty_text
         if len(matches) < len(self.rows):
             text = f"{len(matches):,} of {text}"
         if len(matches) > MAX_ROWS:
@@ -501,10 +504,12 @@ class App:
         self.include_hosts = tk.BooleanVar(value=s.include_hosts)
         self.collect_macs = tk.BooleanVar(value=s.collect_macs)
         self.collect_logs = tk.BooleanVar(value=s.collect_logs)
+        self.collect_health = tk.BooleanVar(value=s.collect_health)
         for text, var in (("Find and scan connected switches", self.crawl),
                           ("Show end devices (PCs, phones, …)", self.include_hosts),
                           ("Read MAC address tables", self.collect_macs),
-                          ("Read switch logs", self.collect_logs)):
+                          ("Read switch logs", self.collect_logs),
+                          ("Read hardware health (SSH only)", self.collect_health)):
             ttk.Checkbutton(options, text=text, variable=var).grid(sticky="w", pady=px(1))
         self.name = self._entry(options, "Scan name (blank = switch name)")
         ttk.Label(options, text="Save scans in").grid(sticky="w", pady=(px(4), 0))
@@ -566,9 +571,15 @@ class App:
         self.map = TopologyMap(self.tabs, px, self.show_ports_of)
         self.tabs.add(self.map, text="Map")
         self.tables: dict[str, Table] = {}
+        self.health = ttk.Notebook(self.tabs)  # its own row of tabs, so the main row stays short
         for name, columns in TABLES.items():
-            self.tables[name] = Table(self.tabs, columns, px)
-            self.tabs.add(self.tables[name], text=name)
+            book = self.health if name in HEALTH_TABS else self.tabs
+            if name == HEALTH_TABS[0]:
+                self.tabs.add(self.health, text="Health")
+            self.tables[name] = Table(book, columns, px)
+            book.add(self.tables[name], text=name)
+        for name in HEALTH_TABS[1:]:
+            self.tables[name].empty_text = "nothing read (needs an SSH scan of a Cisco switch)"
         log_frame = ttk.Frame(self.tabs)
         self.log = tk.Text(log_frame, state="disabled", wrap="word", font="TkFixedFont", relief="flat",
                            padx=px(8), pady=px(6))
@@ -578,7 +589,8 @@ class App:
         self.log.pack(fill="both", expand=True)
         self.log_frame = log_frame
         self.tabs.add(log_frame, text="Scan log")
-        self.tabs.bind("<<NotebookTabChanged>>", lambda _e: self._fill_current_table())
+        for book in (self.tabs, self.health):
+            book.bind("<<NotebookTabChanged>>", lambda _e: self._fill_current_table())
 
     # --- form -------------------------------------------------------------
     def _show_method(self) -> None:
@@ -607,7 +619,7 @@ class App:
             snmp_user=self.snmp_user.get(), auth_proto=self.auth_proto.key, priv_proto=self.priv_proto.key,
             ssh_device_type=self.ssh_type.key, ssh_user=self.ssh_user.get(),
             crawl=self.crawl.get(), include_hosts=self.include_hosts.get(), collect_macs=self.collect_macs.get(),
-            collect_logs=self.collect_logs.get(),
+            collect_logs=self.collect_logs.get(), collect_health=self.collect_health.get(),
             max_devices=self.max_devices.get(), snmp_port=self.snmp_port.get(), ssh_port=self.ssh_port.get(),
             timeout=self.timeout.get(), retries=self.retries.get(), out_dir=self.out_dir_var.get().strip())
         secrets = Secrets(community=self.community.get(), auth_key=self.auth_key.get(),
@@ -716,7 +728,7 @@ class App:
     def _show(self, topo: Topology | None, out_dir: Path | None, summary: str = "") -> None:
         self.topo, self.out_dir = topo, out_dir
         if topo and not summary:
-            problems = len(table_rows(topo, "Problems"))
+            problems = sum(row[1] != "Notice" for row in table_rows(topo, "Problems"))
             faulty = sum(has_errors(i) for d in topo.devices for i in d.interfaces)
             counts = [(len(topo.devices), "switch scanned", "switches scanned"),
                       (len(topo.nodes), "device on the map", "devices on the map"),
@@ -735,6 +747,8 @@ class App:
     def _fill_current_table(self) -> None:
         """Fill a table the first time its tab is looked at (MAC tables can be huge)."""
         current = self.tabs.select()
+        if current == str(self.health):
+            current = self.health.select()
         for name in list(self._stale):
             if str(self.tables[name]) == current:
                 self._stale.discard(name)

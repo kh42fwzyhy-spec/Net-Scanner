@@ -14,12 +14,12 @@ from datetime import datetime
 from typing import Callable
 
 from .classify import INFRA, classify_neighbor
-from .health import describe, has_errors, port_errors
+from .health import check_summary, describe, has_errors, port_errors
 from .model import Device, Neighbor, Topology
 from .snmp import SnmpCredentials, SnmpWalker, Walker
 from .snmp_collect import SnmpCollector
 from .topology import build_topology
-from .util import norm_hostname
+from .util import norm_hostname, norm_ifname
 
 MAX_PORTS_SHOWN = 20  # ports with errors listed per switch while scanning; the reports have them all
 UNLIMITED = -1  # ScanOptions.depth: crawl until no new switches are found
@@ -47,6 +47,7 @@ class ScanOptions:
     concurrency: int = 8
     collect_macs: bool = True
     collect_logs: bool = True  # read the switches' own log messages
+    collect_health: bool = True  # temperature, PoE, spanning tree and inventory (SSH, Cisco)
     include_hosts: bool = False  # add servers/PCs (LLDP hosts and MAC/ARP endpoints) to the topology
     # Lets demo mode and tests swap in a fake SNMP walker / SSH collector.
     walker_factory: Callable[[str], Walker] | None = None
@@ -103,7 +104,7 @@ async def _scan_one(host: str, opts: ScanOptions, device_type: str = "") -> Devi
         return await asyncio.to_thread(
             collect_ssh, host, device_type, opts.ssh_user, opts.ssh_password,
             opts.ssh_port, opts.enable_secret, opts.collect_macs,
-            collect_logs=opts.collect_logs,
+            collect_logs=opts.collect_logs, collect_health=opts.collect_health,
         )
     if opts.walker_factory:
         walker = opts.walker_factory(host)
@@ -114,6 +115,19 @@ async def _scan_one(host: str, opts: ScanOptions, device_type: str = "") -> Devi
         return await SnmpCollector(walker, host, opts.collect_macs, opts.collect_logs).collect()
     finally:
         walker.close()
+
+
+def check_duplex(topo: Topology) -> list[str]:
+    """Warn where two scanned switches disagree on a link's duplex, a classic cause of errors."""
+    ports = {(d.id, norm_ifname(i.name)): (d, i) for d in topo.devices for i in d.interfaces}
+    warnings = []
+    for link in topo.links:
+        a, b = ports.get((link.a, norm_ifname(link.a_port))), ports.get((link.b, norm_ifname(link.b_port)))
+        if a and b and {a[1].duplex.split(" ")[0], b[1].duplex.split(" ")[0]} == {"half", "full"}:
+            warnings.append(f"duplex mismatch: {link.a} {link.a_port} is {a[1].duplex}, "
+                            f"{link.b} {link.b_port} is {b[1].duplex}")
+            a[0].errors.append(warnings[-1])
+    return warnings
 
 
 async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
@@ -177,6 +191,9 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
             )
             for warning in result.errors:
                 opts.progress(f"    warning: {warning}")
+            for notice in result.notices:
+                opts.progress(f"    note: {notice}")
+            opts.progress(f"    {check_summary(result)}")
             faulty = [i for i in port_errors(result) if has_errors(i)]
             for i in faulty[:MAX_PORTS_SHOWN]:
                 opts.progress(f"    port error: {i.name}: {describe(i)}")
@@ -205,6 +222,8 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
         frontier = next_frontier
 
     topo = build_topology(devices, failures, include_hosts=opts.include_hosts)
+    for warning in check_duplex(topo):
+        opts.progress(f"warning: {warning}")
     opts.progress(f"\nfinished: {len(devices)} switch(es) scanned, {len(failures)} failed or skipped, "
                   f"{sum(has_errors(i) for d in devices for i in d.interfaces)} port(s) with errors")
     topo.scan_log = log

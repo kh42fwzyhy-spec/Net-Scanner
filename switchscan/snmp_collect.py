@@ -138,7 +138,7 @@ class SnmpCollector:
             oids.IF_ADMIN_STATUS, oids.IF_OPER_STATUS, oids.IF_NAME,
             oids.IF_HIGH_SPEED, oids.IF_ALIAS,
             oids.IF_IN_ERRORS, oids.IF_OUT_ERRORS, oids.IF_IN_DISCARDS, oids.IF_OUT_DISCARDS,
-            oids.DOT3_FCS_ERRORS,
+            oids.DOT3_FCS_ERRORS, oids.DOT3_DUPLEX,
         )
         descr = column(rows, oids.IF_DESCR)
         types = column(rows, oids.IF_TYPE)
@@ -149,6 +149,7 @@ class SnmpCollector:
         names = column(rows, oids.IF_NAME)
         high = column(rows, oids.IF_HIGH_SPEED)
         alias = column(rows, oids.IF_ALIAS)
+        duplex = column(rows, oids.DOT3_DUPLEX)
         counters = {field: column(rows, oid) for field, oid in (
             ("in_errors", oids.IF_IN_ERRORS), ("out_errors", oids.IF_OUT_ERRORS),
             ("in_discards", oids.IF_IN_DISCARDS), ("out_discards", oids.IF_OUT_DISCARDS),
@@ -169,6 +170,7 @@ class SnmpCollector:
                 admin_status=IF_STATUS.get(admin.get(idx), ""),
                 oper_status=IF_STATUS.get(oper.get(idx), ""),
                 mac=fmt_mac(phys[idx]) if isinstance(phys.get(idx), bytes) else "",
+                duplex={2: "half", 3: "full"}.get(duplex.get(idx), ""),
                 **{field: values.get(idx) for field, values in counters.items()},
             )
             self.if_by_index[i] = iface

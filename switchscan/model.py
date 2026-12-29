@@ -18,6 +18,7 @@ class Interface:
     oper_status: str = ""
     mac: str = ""
     vlan: int | None = None
+    duplex: str = ""  # "full", "half", with " (auto)" when negotiated, or "auto" while down
     # Counters since they were last cleared (usually the last reboot); None = not reported
     in_errors: int | None = None
     crc_errors: int | None = None
@@ -36,6 +37,51 @@ class LogEntry:
     code: str  # e.g. "LINK-3-UPDOWN"
     message: str
     port: str = ""
+    utc: str = ""  # ISO 8601, when the real time could be worked out
+
+
+@dataclass
+class Reading:
+    """One temperature, fan, power supply or power budget."""
+
+    item: str
+    reading: str = ""
+    status: str = ""
+
+
+@dataclass
+class PoePort:
+    port: str
+    admin: str
+    oper: str
+    watts: float
+    max_watts: float | None = None
+    device: str = ""
+    poe_class: str = ""
+
+
+@dataclass
+class StpInstance:
+    """Spanning tree for one VLAN (or MST instance)."""
+
+    instance: str
+    protocol: str = ""
+    root: str = ""  # "this switch" or the root bridge's address
+    root_port: str = ""
+    topology_changes: int | None = None
+    last_change: str = ""  # how long ago, as the switch shows it
+    last_change_port: str = ""
+    blocked_ports: list[str] = field(default_factory=list)
+    inconsistent_ports: list[str] = field(default_factory=list)
+
+
+@dataclass
+class InventoryItem:
+    name: str
+    description: str = ""
+    model: str = ""
+    version: str = ""
+    serial: str = ""
 
 
 @dataclass
@@ -91,13 +137,22 @@ class Device:
     arp: list[ArpEntry] = field(default_factory=list)
     vlans: list[Vlan] = field(default_factory=list)
     log: list[LogEntry] = field(default_factory=list)
+    environment: list[Reading] = field(default_factory=list)
+    poe: list[PoePort] = field(default_factory=list)
+    spanning_tree: list[StpInstance] = field(default_factory=list)
+    inventory: list[InventoryItem] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)  # worth knowing, but nothing went wrong
     # SSH only: CLI command -> raw output, saved to the switch's folder (not the topology JSON)
     raw_output: dict[str, str] = field(default_factory=dict, repr=False)
 
     @property
     def id(self) -> str:
         return self.sys_name or self.host
+
+    @property
+    def serial(self) -> str:
+        return next((i.serial for i in self.inventory if i.serial), "")
 
 
 @dataclass
@@ -161,7 +216,9 @@ class Topology:
             for d in data["devices"]:
                 d = dict(d)
                 for key, row_type in (("interfaces", Interface), ("neighbors", Neighbor),
-                                      ("mac_table", MacEntry), ("arp", ArpEntry), ("vlans", Vlan), ("log", LogEntry)):
+                                      ("mac_table", MacEntry), ("arp", ArpEntry), ("vlans", Vlan), ("log", LogEntry), ("environment", Reading),
+                                      ("poe", PoePort), ("spanning_tree", StpInstance),
+                                      ("inventory", InventoryItem)):
                     d[key] = [row_type(**row) for row in d.get(key, [])]
                 devices.append(Device(**d))
             return cls(

@@ -27,6 +27,7 @@ IF_OUT_ERRORS = "1.3.6.1.2.1.2.2.1.20"
 
 # EtherLike-MIB
 DOT3_FCS_ERRORS = "1.3.6.1.2.1.10.7.2.1.3"
+DOT3_DUPLEX = "1.3.6.1.2.1.10.7.2.1.19"
 
 # CISCO-SYSLOG-MIB log history (most switches keep only the last few messages here)
 CLOG_HISTORY = "1.3.6.1.4.1.9.9.41.1.2.3.1"
