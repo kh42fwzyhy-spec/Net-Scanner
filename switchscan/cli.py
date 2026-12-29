@@ -390,8 +390,8 @@ def main(argv=None) -> int:
             print(f"  warning ({d.id}): {e}")
         for n in d.notices:
             print(f"  note ({d.id}): {n}")
-    if topo.compared_with:
-        print("\n" + "\n".join(summary_lines(topo)))
+    if summary := summary_lines(topo):
+        print("\n" + "\n".join(summary))
     print(f"\nsaved '{name}' to {out_dir}")
     for path in written:
         if path.parent == out_dir:

@@ -75,6 +75,7 @@ kept.
 | `topology.json` | Everything collected, for scripts and other tools |
 | `links.csv`, `neighbors.csv`, `ports.csv`, `mac_table.csv`, `arp.csv` | Tables for the whole topology that you can open in Excel |
 | `changes.csv` | What changed since the last scan with the same name: see [What changed](#what-changed) |
+| `quiet_devices.csv` | With Find IPs: devices that answered but aren't on a switch's list right now, and their last known port |
 | `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first. A switch with none gets one row saying how many ports were checked |
 | `switch_logs.csv` | The switches' own log messages, with the port each one is about |
 | `environment.csv`, `poe.csv`, `spanning_tree.csv`, `inventory.csv` | Hardware health: see [below](#hardware-health) (Cisco over SSH) |
@@ -231,7 +232,9 @@ counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and
 appeared, came back, left or moved to another port. "Came back" means an earlier scan with the same name
 saw the device, and says when. A switch forgets a device after about 5 silent minutes, so a missing one
 "left or went quiet". With [Find IPs](#finding-ip-addresses) on, devices that still answer aren't
-reported, and the others are said to have "left". Phones and tablets often use made-up MAC addresses that they
+reported as gone, and the others are said to have "left". Devices that answer but aren't on a switch's list
+are named at the end of the Changes tab, in the scan log and in `quiet_devices.csv`, with the last port a
+saved scan has for them. That includes Wi-Fi devices no switch has heard yet. Phones and tablets often use made-up MAC addresses that they
 change now and then; those are marked "randomised address".
 
 A cable being unplugged is one line, such as "Gi0/2 (Steam Deck) went down. Device 38:7c:76:3f:19:a0

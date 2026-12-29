@@ -116,8 +116,8 @@ def _send(addresses: list[ipaddress.IPv4Address]) -> None:
 
 
 async def sweep(subnets: list[ipaddress.IPv4Network],
-                progress: Callable[[str], None]) -> tuple[dict[str, str], list[str] | None]:
-    """MAC -> IP for the devices found, and the MACs that certainly answered just now (None = can't tell)."""
+                progress: Callable[[str], None]) -> tuple[dict[str, str], dict[str, str] | None]:
+    """MAC -> IP for the devices found, and those that certainly answered just now (None = can't tell)."""
     addresses = [ip for net in subnets for ip in net.hosts()]
     progress(f"looking up IP addresses in {', '.join(map(str, subnets))} ({len(addresses)} addresses) ...")
     found: dict[str, set[str]] = {}
@@ -149,7 +149,7 @@ async def sweep(subnets: list[ipaddress.IPv4Network],
 
     if answered is None:
         return one_ip(found), None
-    confirmed = sorted(one_ip(answered))
+    confirmed = dict(sorted(one_ip(answered).items()))
     progress(f"  {len(confirmed)} device(s) answered")
     return one_ip(found), confirmed
 

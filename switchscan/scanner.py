@@ -162,7 +162,7 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
 
     # Before the switches are read, so that a scanned router has the answers in its ARP table too
     looked_up: dict[str, str] = {}
-    answered: list[str] | None = None
+    answered: dict[str, str] | None = None
     if opts.sweep and opts.sweep != AUTO:
         looked_up, answered = await sweep(parse_subnets(opts.sweep), opts.progress)
 

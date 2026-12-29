@@ -10,7 +10,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from .compare import local_range, local_time, sentence
+from .compare import local_range, local_time, quiet_rows, quiet_sentences, sentence
 from .health import check_summary, port_errors, shown_severity
 from .logtime import display, note
 from .model import Topology
@@ -104,10 +104,12 @@ def change_rows(topo: Topology) -> list[list]:
 
 
 def change_sentences(topo: Topology) -> list[list]:
-    """The changes as people read them, for the app and the HTML report."""
+    """The changes as people read them, for the app and the HTML report, then the devices that only answered."""
+    quiet = [[row[2], "info", "Quiet", f"Answers, but not on a switch now: {text}"]
+             for row, text in zip(quiet_rows(topo), quiet_sentences(topo))]
     if not topo.changes:
-        return [[*row[:3], row[4]] for row in change_rows(topo)]
-    return [[c.switch, c.level, c.kind, sentence(c)] for c in topo.changes]
+        return [[*row[:3], row[4]] for row in change_rows(topo)] + quiet
+    return [[c.switch, c.level, c.kind, sentence(c)] for c in topo.changes] + quiet
 
 
 HEALTH_TABLES = {  # title -> (file name, columns, rows of one device); read over SSH only
@@ -148,6 +150,9 @@ def _write_csvs(topo: Topology, out_dir: Path) -> list[Path]:
     ] if topo.include_hosts else []
     if topo.compared_with:
         endpoints.append(_write_csv(out_dir / "changes.csv", ["device", *CHANGE_COLUMNS], change_rows(topo)))
+    if topo.quiet:
+        endpoints.append(_write_csv(out_dir / "quiet_devices.csv", ["mac", "ip", "last_device", "last_port", "notes"],
+                                    quiet_rows(topo)))
     return endpoints + _write_health(out_dir, topo.devices, True) + [
         _write_csv(out_dir / "links.csv", ["device_a", "port_a", "device_b", "port_b", "protocols"],
                    ([l.a, l.a_port, l.b, l.b_port, "+".join(l.protocols)] for l in topo.links)),

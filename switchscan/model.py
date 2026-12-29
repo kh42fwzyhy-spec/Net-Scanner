@@ -222,8 +222,8 @@ class Topology:
     changes: list[Change] = field(default_factory=list)
     # MAC -> scanned_at of the last scan before this one that saw it, in any scan with the same name
     seen_before: dict[str, str] = field(default_factory=dict)
-    answered: list[str] | None = None  # MACs that answered when their IPs were looked up; None = not looked up
-    # Devices the switches had forgotten, but that answered: where an earlier scan saw them
+    answered: dict[str, str] | None = None  # MAC -> IP of what answered when IPs were looked up; None = not looked up
+    # Devices that answered but are on no switch's list now, with the last port a saved scan has for them ("" = none)
     quiet: list[Endpoint] = field(default_factory=list)
     last_ips: dict[str, str] | None = None  # MAC -> its last known IP in those scans; None = not looked up
     # What the scan did, line by line; saved as scan.log (not in the topology JSON)
@@ -249,6 +249,9 @@ class Topology:
                                       ("inventory", InventoryItem)):
                     d[key] = [row_type(**row) for row in d.get(key, [])]
                 devices.append(Device(**d))
+            answered = data.get("answered")
+            if isinstance(answered, list):  # an older version saved only the MACs
+                answered = dict.fromkeys(answered, "")
             return cls(
                 devices=devices,
                 nodes=[Node(**n) for n in data["nodes"]],
@@ -259,7 +262,7 @@ class Topology:
                 compared_with=str(data.get("compared_with", "")),
                 changes=[Change(**c) for c in data.get("changes", [])],
                 seen_before=dict(data.get("seen_before", {})),
-                answered=data.get("answered"),
+                answered=answered,
                 quiet=[Endpoint(**e) for e in data.get("quiet", [])],
                 last_ips=None if data.get("last_ips") is None else dict(data["last_ips"]),
                 scanned_at=str(data.get("scanned_at", "")),

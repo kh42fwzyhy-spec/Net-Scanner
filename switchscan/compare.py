@@ -7,14 +7,14 @@ hardware health, or one from an older version, doesn't look like everything vani
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Iterator
 
 from .hardware import is_fault, is_healthy, is_poe_fault
 from .health import COUNTERS
-from .model import Change, Device, Interface, Topology
+from .model import Change, Device, Endpoint, Interface, Topology
 from .topology import locate_endpoints
 from .util import natural_key, norm_hostname, norm_ifname
 from .watch import UPLINK, label
@@ -85,20 +85,61 @@ def compare_with_previous(topo: Topology, out_dir: Path) -> None:
                 seen.setdefault(m.mac, old.scanned_at)
                 if m.ip:
                     ips.setdefault(m.mac, m.ip)
+        for e in old.quiet:
+            seen.setdefault(e.mac, old.scanned_at)
+            if e.ip:
+                ips.setdefault(e.mac, e.ip)
         seen = (old.seen_before or {}) | seen
         if old.last_ips is not None:  # it already sums up the ones before it
             ips = old.last_ips | ips
             break
     topo.seen_before, topo.last_ips = seen, ips
-    compare_with(topo, previous)
+    compare_with(topo, previous, _last_places(topo, out_dir))
 
 
-def compare_with(topo: Topology, old: Topology | None) -> None:
+def _last_places(topo: Topology, out_dir: Path) -> dict[str, Endpoint]:
+    """Where the saved scans last saw the devices that answered but are on no switch's list now."""
+    wanted = {e.mac: topo.seen_before[e.mac] for e in _find_quiet(topo, {}) if e.mac in topo.seen_before}
+    places: dict[str, Endpoint] = {}
+    if wanted:
+        for old in earlier_scans(out_dir):
+            if old.scanned_at in wanted.values():
+                places = _locate(old) | places
+            if old.scanned_at <= min(wanted.values()):
+                break
+    return places
+
+
+def _locate(topo: Topology) -> dict[str, Endpoint]:
+    """MAC -> where it is, or for one that only answered, where it was."""
+    return {e.mac: e for e in [*topo.quiet, *locate_endpoints(topo.devices, _aliases(topo))]}
+
+
+def _aliases(topo: Topology) -> dict[str, str]:
+    return {k.lower(): d.id for d in topo.devices for k in (d.chassis_id, norm_hostname(d.sys_name)) if k}
+
+
+def _find_quiet(topo: Topology, places: dict[str, Endpoint]) -> list[Endpoint]:
+    """Devices that answered but are on no switch's list: silent for 5 minutes, or on Wi-Fi and never heard."""
+    listed = {m.mac for d in topo.devices for m in d.mac_table}
+    if not listed:
+        return []  # the lists weren't read
+    switch_ips = {d.host for d in topo.devices} | {a.split("/")[0] for d in topo.devices for a in d.addresses}
+    switch_macs = {d.chassis_id for d in topo.devices} | {i.mac for d in topo.devices for i in d.interfaces}
+    return [replace(places.get(mac) or Endpoint(mac, "", None, "", "", False), ip=ip)
+            for mac, ip in (topo.answered or {}).items()
+            if mac not in listed and mac not in switch_macs and ip not in switch_ips]
+
+
+def compare_with(topo: Topology, old: Topology | None, places: dict[str, Endpoint] | None = None) -> None:
     """Record the changes since ``old`` in ``topo``, and list them in its scan log."""
-    if old is None or not topo.devices:
+    if not topo.devices:
         return
-    _keep_uplinks(old, topo)
-    topo.compared_with, topo.changes = old.scanned_at, compare(old, topo)
+    if old is None:
+        topo.quiet = _find_quiet(topo, places or {})
+    else:
+        _keep_uplinks(old, topo)
+        topo.compared_with, topo.changes = old.scanned_at, compare(old, topo, places)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     topo.scan_log += [f"{stamp}  {line}" for line in summary_lines(topo)]
 
@@ -113,10 +154,11 @@ def _keep_uplinks(old: Topology, new: Topology) -> None:
 
 
 def summary_lines(topo: Topology) -> list[str]:
+    quiet = [f"{len(topo.quiet)} device(s) answered, but aren't on a switch's list right now:",
+             *(f"  {q}" for q in quiet_sentences(topo))] if topo.quiet else []
     if not topo.compared_with:
-        return []
+        return quiet
     since = local_time(topo.compared_with)
-    quiet = [f"{len(topo.quiet)} quiet device(s) answered, so they are not reported as having left"] if topo.quiet else []
     if not topo.changes:
         return [f"no changes since the scan of {since}", *quiet]
     warnings = sum(c.level == WARNING for c in topo.changes)
@@ -124,8 +166,32 @@ def summary_lines(topo: Topology) -> list[str]:
             *(("  WARNING: " if c.level == WARNING else "  ") + describe(c) for c in topo.changes), *quiet]
 
 
+def quiet_rows(topo: Topology) -> list[list]:
+    """MAC, IP, last switch, last port and a note, for each device that only answered."""
+    names = {(d.id, norm_ifname(i.name)): label(i) for d in topo.devices for i in d.interfaces}
+    rows = []
+    for e in topo.quiet:
+        notes = ["randomised address"] if _is_random(e.mac) else []
+        if not e.switch:
+            notes.append("port not known" if e.mac in topo.seen_before else "not seen on a switch yet")
+        elif not e.edge:
+            notes.append("that port leads to other network equipment")
+        rows.append([e.mac, e.ip, e.switch, names.get((e.switch, norm_ifname(e.port)), e.port), ", ".join(notes)])
+    return rows
+
+
+def quiet_sentences(topo: Topology) -> list[str]:
+    return [mac + (f" ({ip})" if ip else "") + (f", last on {switch} {port}" if switch else "")
+            + (f", {notes}" if notes else "") for mac, ip, switch, port, notes in quiet_rows(topo)]
+
+
+def _is_random(mac: str) -> bool:
+    """Phones and tablets make up addresses like these, and change them from time to time."""
+    return bool(int(mac[:2], 16) & 2)
+
+
 def describe(c: Change) -> str:
-    return f"{c.switch}: {sentence(c)}"
+    return f"{c.switch}: {sentence(c)}" if c.switch else sentence(c)
 
 
 def sentence(c: Change) -> str:
@@ -137,7 +203,8 @@ def sentence(c: Change) -> str:
     return f"{text}. {c.details}" if c.details else text
 
 
-def compare(old: Topology, new: Topology) -> list[Change]:
+def compare(old: Topology, new: Topology, places: dict[str, Endpoint] | None = None) -> list[Change]:
+    """The changes. Also fills in ``new.quiet``, using ``places`` for devices that ``old`` doesn't know."""
     before, after = ({norm_hostname(d.id): d for d in t.devices} for t in (old, new))
     failed = {f["host"]: f["error"] for f in new.failures}
     changes: list[Change] = []
@@ -151,7 +218,7 @@ def compare(old: Topology, new: Topology) -> list[Change]:
         if key in before:
             changes += _device(before[key], d, _elapsed(old, new))
     links = {(c.switch, c.port): c for c in changes if isinstance(c, _LinkChange)}
-    changes += _macs(old, new, before.keys() & after.keys(), links)
+    changes += _macs(old, new, before.keys() & after.keys(), links, places or {})
     changes = [c.plain() if isinstance(c, _LinkChange) else c for c in changes]
     return sorted(changes, key=lambda c: c.level != WARNING)  # warnings first, otherwise as found
 
@@ -292,7 +359,8 @@ def _device(old: Device, new: Device, elapsed: timedelta | None) -> list[Change]
     return out
 
 
-def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _LinkChange]) -> list[Change]:
+def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _LinkChange],
+          places: dict[str, Endpoint]) -> list[Change]:
     """Devices that appeared, left or moved, each reported once however many switches saw it.
 
     Those that came or went with their port are added to that port's line instead."""
@@ -300,16 +368,15 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
 
     def located(topo: Topology):
         with_macs = {norm_hostname(d.id) for d in topo.devices if d.mac_table}
-        alias = {k.lower(): d.id for d in topo.devices for k in (d.chassis_id, norm_hostname(d.sys_name)) if k}
+        alias = _aliases(topo)
         # Ports between two scanned switches. A device seen only there is plugged in somewhere else: it
         # joined between the scans of the two switches, or one of them had already forgotten it.
         between = {(d.id, norm_ifname(n.local_port)) for d in topo.devices for n in d.neighbors
                    if any(k and k.lower() in alias for k in (n.remote_chassis_id, norm_hostname(n.remote_name)))}
-        found = {e.mac: e for e in locate_endpoints(topo.devices, alias)}
-        if topo is old:  # still there then, though the switches had forgotten them
-            found = {e.mac: e for e in topo.quiet} | found
+        found = _locate(topo)
         return found, {mac for mac, e in found.items() if (e.switch, norm_ifname(e.port)) in between}, with_macs
 
+    new.quiet = []  # filled in below
     before, unplaced_before, had = located(old)
     after, unplaced_after, have = located(new)
     comparable = common & had & have  # switches whose MAC table was read both times
@@ -318,10 +385,9 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
         return f"{e.switch} {names.get((e.switch, norm_ifname(e.port)), e.port)}"
 
     def device(mac: str, e) -> str:
-        # Phones and tablets make up addresses like these, and change them from time to time
         last_ip = (new.last_ips or {}).get(mac)
         notes = [e.ip] if e.ip else [f"last known IP {last_ip}"] if last_ip else []
-        if int(mac[:2], 16) & 2:
+        if _is_random(mac):
             notes.append("randomised address")
         return mac + (f" ({', '.join(notes)})" if notes else "")
 
@@ -329,6 +395,9 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
 
     def report(mac: str, e, what: str, link_state: str, last_seen: str = "", unplaced: bool = False) -> None:
         seen = f"last seen {local_time(last_seen)}" if last_seen else ""
+        if not e.switch:
+            out.append(Change("", "Device", device(mac, e), what, details="It wasn't on a switch's list"))
+            return
         if unplaced:
             out.append(Change(e.switch, "Device", device(mac, e), what,
                               details="Port not known: only seen on the link between switches" + (f", {seen}" if seen else "")))
@@ -340,10 +409,13 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
             out.append(Change(e.switch, "Device", device(mac, e), what,
                               details=f"On {where(e)}" + (f", {seen}" if seen else "")))
 
+    answered_before, answered = old.answered or {}, new.answered or {}
     for mac, e in after.items():
         was = before.get(mac)
         if norm_hostname(e.switch) not in comparable:
             continue
+        if was is None and mac in answered_before:
+            continue  # it was there; an older version didn't keep it in ``quiet``
         if was is None:
             last_seen = new.seen_before.get(mac, "")
             if last_seen and last_seen <= old.scanned_at:
@@ -358,15 +430,26 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
             elif was.ip and e.ip and was.ip != e.ip:
                 out.append(Change(e.switch, "Device", device(mac, e), "IP address changed", was.ip, e.ip))
     down = {(d.id, norm_ifname(i.name)) for d in new.devices for i in d.interfaces if i.oper_status == "down"}
-    answered = set(new.answered or [])
-    new.quiet = []
     for mac, e in before.items():
-        if mac not in after and norm_hostname(e.switch) in comparable:
-            port_down = (e.switch, norm_ifname(e.port)) in down
-            if mac in answered and not port_down:
-                new.quiet.append(e)
-            else:
-                # A switch forgets a device after 5 silent minutes, so that alone doesn't mean it left
-                certain = port_down or new.answered is not None
-                report(mac, e, "left" if certain else "left or went quiet", "went down", unplaced=mac in unplaced_before)
+        if mac in after or (e.switch and norm_hostname(e.switch) not in comparable):
+            continue
+        port = (e.switch, norm_ifname(e.port))
+        unplugged = port in links and links[port].change == "went down"
+        if mac not in answered:
+            # A switch forgets a device after 5 silent minutes, so that alone doesn't mean it left
+            certain = port in down or new.answered is not None
+            report(mac, e, "left" if certain else "left or went quiet", "went down", unplaced=mac in unplaced_before)
+        elif unplugged:
+            report(mac, e, "left this port, but still answers", "went down", unplaced=mac in unplaced_before)
+
+    new.quiet = _find_quiet(new, places | before)
+    for e in new.quiet if old.answered is not None else ():  # else there is no telling which are new
+        if e.mac in before or e.mac in answered_before:
+            continue
+        last_seen = new.seen_before.get(e.mac, "")
+        back = last_seen and last_seen <= old.scanned_at
+        details = "It answered, but isn't on a switch's list yet" if not e.switch else \
+            f"It answered, but isn't on a switch's list right now. Last on {where(e)}"
+        out.append(Change(e.switch, "Device", device(e.mac, e), "came back" if back else "appeared for the first time",
+                          details=details + (f", last seen {local_time(last_seen)}" if back else "")))
     return out
