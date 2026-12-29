@@ -130,3 +130,26 @@ class Topology:
         for d in data["devices"]:
             d.pop("raw_output", None)
         return data
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Topology:
+        """Rebuild a topology from ``to_dict()`` output (a saved ``topology.json``)."""
+        try:
+            devices = []
+            for d in data["devices"]:
+                d = dict(d)
+                for key, row_type in (("interfaces", Interface), ("neighbors", Neighbor),
+                                      ("mac_table", MacEntry), ("arp", ArpEntry), ("vlans", Vlan)):
+                    d[key] = [row_type(**row) for row in d.get(key, [])]
+                devices.append(Device(**d))
+            return cls(
+                devices=devices,
+                nodes=[Node(**n) for n in data["nodes"]],
+                links=[Link(**l) for l in data["links"]],
+                endpoints=[Endpoint(**e) for e in data.get("endpoints", [])],
+                failures=[{"host": f["host"], "error": f["error"]} for f in data.get("failures", [])],
+                include_hosts=bool(data.get("include_hosts", False)),
+                scanned_at=str(data.get("scanned_at", "")),
+            )
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"not a switchscan topology file ({exc})") from exc

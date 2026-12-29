@@ -4,8 +4,40 @@ Scans network switches and pulls their topology: LLDP/CDP neighbors, interfaces,
 MAC address tables and ARP. It can follow neighbors from switch to switch, and it works out
 which access port each device (MAC/IP) is plugged into.
 
-When a scan finishes, it asks for a name for the topology (press Enter to use the first switch's
-name) and saves the run in its own dated folder:
+It comes as a **Windows app** and as a [command-line tool](#command-line). Both do the same scans and
+save the same files.
+
+## Windows app
+
+`switchscan.exe` is a single file that needs no installation and no Python. To get it, either:
+
+- **Download it.** In the GitHub repository, open **Actions > Windows app**, pick the latest successful
+  run and download `switchscan-windows` under **Artifacts**. Unzip it and run `switchscan.exe`.
+- **Build it** on a Windows PC with Python 3.10+:
+  `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1`, which creates
+  `dist\switchscan.exe`.
+
+The app isn't code-signed, so Windows SmartScreen may warn the first time: choose **More info > Run
+anyway**. With Python and the packages from [Setup](#setup) installed, `python -m switchscan.gui`
+starts the same app without building anything.
+
+1. Enter a switch address, choose how to log in, and press **Scan**. **Try the demo** scans a built-in
+   simulated network instead.
+2. **Map** shows the topology. Drag to pan, use the wheel to zoom, drag devices to rearrange them,
+   click one for details, and double-click a scanned switch to see its ports.
+3. The other tabs list switches, ports, links, neighbors, MAC and ARP tables, VLANs, and anything that
+   went wrong. Click a heading to sort, type to filter, and press Ctrl+C to copy rows into Excel.
+4. Every scan is saved automatically under `Documents\switchscan` (you can change the folder).
+   **Open HTML report** and **Open folder** go to the saved files, and **File > Open saved scan**
+   reopens an earlier `topology.json`.
+
+The app remembers your settings in `%APPDATA%\switchscan\settings.json`, but never passwords,
+passphrases or community strings; you enter those each time.
+
+## Output
+
+When a scan finishes, the command line asks for a name for the topology (press Enter to use the first
+switch's name; the app has a field for it) and saves the run in its own dated folder:
 
 ```text
 scan-output/
@@ -44,7 +76,7 @@ python -m pip install --user pysnmp netmiko
 Run everything below from the `switch-topology` folder (or install it with
 `python -m pip install --user -e .` to get a `switchscan` command).
 
-## Usage
+## Command line
 
 Try it without a switch. This scans a built-in simulated 3-switch network:
 
@@ -241,6 +273,8 @@ python -m unittest discover -s tests -v
   `ssh-rsa`, plus IOS 12.x commands and no LLDP. It runs the full SSH collection against it.
 - `test_ssh_crawl`: crawling a mixed Cisco IOS / NX-OS / Arista network over SSH with one login,
   including skipped vendors, failed logins and crawl limits.
+- `test_gui`: the Windows app: form checks, background scans and stopping them, saved scans, the map
+  layout, and the window itself (skipped without a display).
 - `test_cli`: the credential and topology-name prompts, using scripted answers.
 - `test_snmpsim`: serves the demo network from the snmpsim SNMP agent on localhost and scans it
   with the real SNMP code (v1, v2c, v3 auth+priv, Cisco per-VLAN tables, wrong community).
