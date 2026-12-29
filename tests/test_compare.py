@@ -208,6 +208,30 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(found(self.old, moved), [
             f"sw1: {mac} (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/3 (desk 3)"])
 
+    def test_unplugged_device_still_listed_by_the_next_switch(self):
+        """sw2 remembers it for up to 5 minutes after its port on sw1 went down."""
+        mac = "00:11:22:00:00:01"  # on Gi0/2
+        self.old.devices.append(Device(
+            "10.0.0.3", "ssh", sys_name="sw2", interfaces=[Interface(None, "Gi0/14", alias="to sw1", oper_status="up")],
+            neighbors=[Neighbor("CDP", "GigabitEthernet0/14", "sw1.home.arpa", "GigabitEthernet0/4", capabilities=["switch"])],
+            mac_table=[MacEntry(mac, "Gi0/14"), MacEntry("00:11:22:00:00:02", "Gi0/14")], uptime_seconds=100_000))
+        self.old.devices[0].neighbors.append(
+            Neighbor("CDP", "GigabitEthernet0/4", "sw2.home.arpa", "GigabitEthernet0/14", capabilities=["switch"]))
+        self.old.devices[0].poe = []
+        self.old.answered = {}
+        for answered, expected in (({}, "left"), ({mac: "10.0.0.21"}, "left this port, but still answers")):
+            self.new = later(self.old)
+            self.sw = self.new.devices[0]
+            self.unplug(self.sw.interfaces[1])
+            self.new.answered = answered
+            with self.subTest(answered=answered):
+                self.assertEqual(self.changes(), [f"Gi0/2 (desk 2) went down. Device {mac} (10.0.0.21) {expected}."])
+
+        self.new.answered = {}
+        forgotten = later(self.new)
+        forgotten.devices[1].mac_table = [m for m in forgotten.devices[1].mac_table if m.mac != mac]
+        self.assertEqual([describe(c) for c in compare(self.new, forgotten)], [])  # not reported a second time
+
     def test_quiet_devices_have_not_left(self):
         mac = "00:11:22:00:00:02"  # on Gi0/3
         present = list(self.sw.mac_table)
