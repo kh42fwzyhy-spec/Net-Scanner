@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from .compare import compare_with_previous, summary_lines
+from .names import load_names, set_names
 from .report import FORMATS, run_folder, switch_folder_names, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import AUTH_PROTOCOLS, PRIV_PROTOCOLS, SnmpCredentials
@@ -91,6 +92,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--must-be-up", default="", metavar="PORTS",
                    help="ports that should always be up, by number, name or description, such as "
                         "\"4,Gi0/12,NAS,core-sw1:Gi1/0/48\"; warn when they are down (uplinks are included anyway)")
+    p.add_argument("--names", default="", metavar="FILE",
+                   help='your names for devices, one "MAC address = name" per line (default: the list made in '
+                        "the Windows app, device_names.txt in its settings folder)")
     p.add_argument("--no-prompt", action="store_true",
                    help="never prompt; use command-line options, environment variables and defaults only")
 
@@ -346,6 +350,10 @@ def topology_name(args: argparse.Namespace, topo, prompter: Prompter | None) -> 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    try:
+        names = load_names(Path(args.names) if args.names else None)
+    except OSError as exc:
+        raise SystemExit(f"--names: {exc}") from exc
     interactive = not args.no_prompt and sys.stdin.isatty()
     name_prompter = Prompter() if interactive else None
     prompter = name_prompter if not args.demo else None
@@ -370,6 +378,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"unknown format(s): {', '.join(sorted(bad))}")
     name = topology_name(args, topo, name_prompter)
     out_dir = run_folder(Path(args.out), name)
+    set_names(topo, names)
     compare_with_previous(topo, out_dir)
     written = write_reports(topo, out_dir, formats) + write_switch_folders(topo, out_dir)
 
@@ -390,8 +399,8 @@ def main(argv=None) -> int:
             print(f"  warning ({d.id}): {e}")
         for n in d.notices:
             print(f"  note ({d.id}): {n}")
-    if topo.compared_with:
-        print("\n" + "\n".join(summary_lines(topo)))
+    if summary := summary_lines(topo):
+        print("\n" + "\n".join(summary))
     print(f"\nsaved '{name}' to {out_dir}")
     for path in written:
         if path.parent == out_dir:

@@ -118,12 +118,41 @@ def resolve(log: list[LogEntry], clock: SwitchClock, local_default: bool, now: d
                 break
 
 
+def mark_startup(log: list[LogEntry], booted: datetime, clock: SwitchClock) -> None:
+    """Date the messages a switch logged before it learned the time, by when it booted.
+
+    Until then its clock runs from some fixed date (1 March 1993, 2 January, ...). IOS keeps its log
+    in memory, so a message from before the switch booted has such a date. So has one marked "*"
+    (clock not confirmed) that claims to be later than the messages after it."""
+    error = clock.error if abs(clock.error) < timedelta(days=1) else timedelta(0)
+    earliest = booted + min(error, timedelta(0)) - CLOCK_SLACK
+    following: datetime | None = None
+    for entry in reversed(log):  # oldest first, so this goes back in time
+        if entry.utc:
+            when = datetime.fromisoformat(entry.utc)
+            unset = when < earliest or (entry.time.startswith("*") and following is not None
+                                        and when > following + timedelta(days=1))
+            if not unset:
+                following = when
+        else:
+            m = _STAMP.match(entry.time)
+            unset = clock.is_set and bool(m) and (
+                bool(m["star"]) and (m["mon"], m["day"]) == ("Mar", "1")
+                or int(m["y1"] or m["y2"] or UNSET_CLOCK_YEAR) < UNSET_CLOCK_YEAR)
+        if unset:
+            entry.utc, entry.at_startup = _iso(booted), True
+
+
 def _iso(when: datetime) -> str:
     return when.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def display(entry: LogEntry) -> str:
-    """The time in this computer's zone, or as the switch wrote it when that can't be worked out."""
-    if not entry.utc:
-        return entry.time
-    return datetime.fromisoformat(entry.utc).astimezone().isoformat(sep=" ", timespec="seconds")
+    """The time in this computer's zone, or "" when it can't be worked out; see ``note``."""
+    return datetime.fromisoformat(entry.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S") if entry.utc else ""
+
+
+def note(entry: LogEntry) -> str:
+    if entry.at_startup:
+        return "startup, clock not set"  # the time is when the switch started; this was logged a little later
+    return "" if entry.utc else "time not known"

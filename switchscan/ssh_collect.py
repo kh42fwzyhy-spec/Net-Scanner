@@ -20,7 +20,7 @@ from .hardware import (
     parse_uptime,
 )
 from .health import link_log_to_ports, parse_interfaces, parse_log
-from .logtime import SwitchClock, parse_clock, resolve, unlabelled_is_local
+from .logtime import SwitchClock, mark_startup, parse_clock, resolve, unlabelled_is_local
 from .model import ArpEntry, Device, Interface, MacEntry, Neighbor, Vlan
 from .util import fmt_mac, norm_ifname
 
@@ -174,6 +174,8 @@ def build_device(host: str, parsed: dict, platform: str = "cisco_ios") -> Device
     link_log_to_ports(d)
     clock = parsed.get("clock") or SwitchClock()
     resolve(d.log, clock, unlabelled_is_local(platform, parsed.get("timestamps", "")), datetime.now(timezone.utc))
+    if platform == "cisco_ios" and d.uptime_seconds is not None:  # other systems keep their log across restarts
+        mark_startup(d.log, datetime.now(timezone.utc) - timedelta(seconds=d.uptime_seconds), clock)
     if not clock.is_set:
         d.notices.append("the switch's clock is not set, so its log times can't be converted")
     elif abs(clock.error) > timedelta(minutes=5):

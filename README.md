@@ -75,6 +75,7 @@ kept.
 | `topology.json` | Everything collected, for scripts and other tools |
 | `links.csv`, `neighbors.csv`, `ports.csv`, `mac_table.csv`, `arp.csv` | Tables for the whole topology that you can open in Excel |
 | `changes.csv` | What changed since the last scan with the same name: see [What changed](#what-changed) |
+| `quiet_devices.csv` | With Find IPs: devices that answered but aren't on a switch's list right now, and their last known port |
 | `port_errors.csv` | Ports that are err-disabled or have input/output errors, CRC errors or discards, worst first. A switch with none gets one row saying how many ports were checked |
 | `switch_logs.csv` | The switches' own log messages, with the port each one is about |
 | `environment.csv`, `poe.csv`, `spanning_tree.csv`, `inventory.csv` | Hardware health: see [below](#hardware-health) (Cisco over SSH) |
@@ -212,6 +213,7 @@ Other useful options:
 - `--no-health` skips temperature, PoE, spanning tree and inventory.
 - `--find-ips` finds the IPs of devices the switches only know by MAC address. See
   [Finding IP addresses](#finding-ip-addresses).
+- `--names FILE` uses your own names for devices. See [Device names](#device-names).
 - `--must-be-up 4,12` warns when those ports are down. See [What changed](#what-changed).
 - `--format html,csv` writes only some of the outputs.
 - `--max-devices N` caps a crawl.
@@ -229,7 +231,11 @@ Each scan is compared with the previous one saved under the same name: switches 
 restarted; ports that went up or down or changed speed, duplex, VLAN or description; growing error
 counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and devices that
 appeared, came back, left or moved to another port. "Came back" means an earlier scan with the same name
-saw the device, and says when. Phones and tablets often use made-up MAC addresses that they
+saw the device, and says when. A switch forgets a device after about 5 silent minutes, so a missing one
+"left or went quiet". With [Find IPs](#finding-ip-addresses) on, devices that still answer aren't
+reported as gone, and the others are said to have "left". Devices that answer but aren't on a switch's list
+are named at the end of the Changes tab, in the scan log and in `quiet_devices.csv`, with the last port a
+saved scan has for them. That includes Wi-Fi devices no switch has heard yet. Phones and tablets often use made-up MAC addresses that they
 change now and then; those are marked "randomised address".
 
 A cable being unplugged is one line, such as "Gi0/2 (Steam Deck) went down. Device 38:7c:76:3f:19:a0
@@ -245,11 +251,27 @@ hardware faults, restarts and lost switches. Ports that should always be up are:
   number (`4`), name (`Gi0/12`) or word from its description (`NAS`), separated by commas. Put the switch
   first to mean only that one (`core-sw1:4`). Listed ports also show under Problems whenever they're down.
 
-For the same reason, "link up/down" messages in the switch log are shown as information on other ports,
-although Cisco logs them as errors.
+For the same reason, "link up/down" messages in the switch log are shown as information,
+although Cisco logs them as errors. Only a port that should always be up going down stays an error.
 
 Only things both scans read are compared. To keep comparing the same network, keep using the same scan
 name. The comparison reads the earlier `topology.json`, so `--format` must include `json`.
+
+## Device names
+
+Press **Device names** on the Changes, Ports or MAC table tab (or **File > Device names**) to give devices names, so that reports say "PS5
+(28:40:dd:17:24:9c, 192.168.68.65) left" instead of only the MAC address. Names also show in the port,
+MAC and end device tables, on the map, and in the CSV and HTML files. Files that were already saved keep
+the names they had.
+
+They are kept in `%APPDATA%\switchscan\device_names.txt`, one per line, which you can also edit yourself:
+
+```
+28:40:dd:17:24:9c = PS5
+```
+
+The command line uses the same file, or another one with `--names FILE`. A phone or tablet that changes
+its randomised address needs its name again.
 
 ## Finding IP addresses
 
@@ -285,8 +307,10 @@ It also reads up to 1,000 of the newest messages from each switch's log. SSH giv
 **Log times** are converted to the time zone of the computer running the scan, with the switch's own
 text kept beside them. IOS writes UTC without a label unless `service timestamps log datetime localtime`
 is set, so unlabelled IOS times are read as UTC; the scan checks that one setting
-(`show running-config | include service timestamps`) and `show clock` to be sure. Times it can't pin
-down, such as those logged before the clock was set, are left as the switch wrote them.
+(`show running-config | include service timestamps`) and `show clock` to be sure. After a
+restart, a Cisco switch starts from a made-up date until it learns the time. Those messages get
+the time the switch started, and "startup, clock not set" under Notes. If a time can't be pinned down, the
+time column is blank and Notes says so; the switch's own text is still there.
 
 ## Hardware health
 
@@ -379,6 +403,7 @@ python -m unittest discover -s tests -v
   `ssh-rsa`, plus IOS 12.x commands and no LLDP. It runs the full SSH collection against it.
 - `test_ssh_crawl`: crawling a mixed Cisco IOS / NX-OS / Arista network over SSH with one login,
   including skipped vendors, failed logins and crawl limits.
+- `test_names`: your own names for devices.
 - `test_compare`: comparing scans, and looking up IP addresses.
 - `test_health`: port error counters and log messages from IOS, NX-OS and EOS, and the saved files.
 - `test_gui`: the Windows app: form checks, background scans and stopping them, saved scans, the map

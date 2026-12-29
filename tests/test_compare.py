@@ -22,7 +22,7 @@ from switchscan.compare import (
 from switchscan.demo import demo_walker_factory
 from switchscan.hardware import parse_age, parse_environment
 from switchscan.model import Device, Interface, InventoryItem, LogEntry, MacEntry, Neighbor, PoePort, Reading, StpInstance, Topology
-from switchscan.report import change_rows, log_rows, port_summary, to_dot, write_reports, write_switch_folders
+from switchscan.report import change_rows, change_sentences, log_rows, port_summary, to_dot, write_reports, write_switch_folders
 from switchscan.scanner import UNLIMITED, ScanOptions, scan
 
 
@@ -118,9 +118,10 @@ class CompareTest(unittest.TestCase):
         self.sw.interfaces[2].alias = "Uplink to TP-Link port 7"
         watch.mark(self.new.devices, "")
         self.assertEqual([i.watch for i in self.sw.interfaces], ["uplink", "", "uplink", ""])
-        self.sw.log = [LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/2"), LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/3"),
+        self.sw.log = [LogEntry("", 3, "LINK-3-UPDOWN", "", "Gi0/2"), LogEntry("", 3, "LINK-3-UPDOWN", "Interface GigabitEthernet0/3, changed state to down", "Gi0/3"),
+                       LogEntry("", 3, "LINK-3-UPDOWN", "Interface GigabitEthernet0/3, changed state to up", "Gi0/3"),
                        LogEntry("", 4, "PM-4-ERR_DISABLE", "", "Gi0/2")]
-        self.assertEqual([r[1] for r in log_rows(self.sw)], ["info", "error", "warning"])
+        self.assertEqual([r[1] for r in log_rows(self.sw)], ["info", "error", "info", "warning"])
 
     def test_devices_appear_leave_and_move(self):
         self.sw.mac_table = [MacEntry("00:11:22:00:00:01", "GigabitEthernet0/4", ip="10.0.0.21"),
@@ -128,7 +129,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(self.changes(), [
             "da:a1:19:00:00:05 (randomised address) appeared. On sw1 Gi0/2 (desk 2)",
             "00:11:22:00:00:01 (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/4 (desk 4)",
-            "00:11:22:00:00:02 left. On sw1 Gi0/3 (desk 3)"])
+            "00:11:22:00:00:02 left or went quiet. On sw1 Gi0/3 (desk 3)"])
 
     def test_health_neighbors_and_restart(self):
         self.sw.uptime_seconds = 600
@@ -162,7 +163,7 @@ class CompareTest(unittest.TestCase):
 
     def test_older_split_temperature_rows_and_other_protocol(self):
         self.old.devices[0].environment = [Reading("Temperature", "", "OK"), Reading("Temperature", "58 °C", "GREEN")]
-        self.sw.environment = [Reading("Temperature", "58 °C", "OK, GREEN")]
+        self.sw.environment = [Reading("Temperature", "58 °C", "OK")]
         self.sw.collected_via, self.sw.sys_descr = "snmp", "Cisco IOS Software ..."
         self.sw.interfaces.append(Interface(99, "Vlan1"))
         self.sw.interfaces[0].duplex = "full"
@@ -178,7 +179,146 @@ class CompareTest(unittest.TestCase):
         self.assertEqual([(c.switch, c.change) for c in compare(old, new)], [("access-sw1", "appeared")])
 
 
+    def test_device_seen_only_on_the_link_between_switches(self):
+        """Its port isn't known then, so finding it later isn't a move."""
+        mac = "00:11:22:00:00:01"
+        self.old.devices.append(Device(
+            "10.0.0.3", "ssh", sys_name="sw2", interfaces=[Interface(None, "Gi0/14", alias="to sw1", oper_status="up")],
+            neighbors=[Neighbor("CDP", "GigabitEthernet0/14", "sw1.home.arpa", "GigabitEthernet0/4", capabilities=["switch"])],
+            mac_table=[MacEntry(mac, "Gi0/14", ip="10.0.0.21"), MacEntry("00:11:22:00:00:02", "Gi0/14")]))
+        self.old.devices[1].uptime_seconds = 100_000
+        self.old.devices[0].neighbors.append(
+            Neighbor("CDP", "GigabitEthernet0/4", "sw2.home.arpa", "GigabitEthernet0/14", capabilities=["switch"]))
+        placed, unplaced = later(self.old), later(self.old)
+        unplaced.devices[0].mac_table = [m for m in unplaced.devices[0].mac_table if m.mac != mac]
+        absent = later(unplaced)
+        absent.devices[1].mac_table = [m for m in absent.devices[1].mac_table if m.mac != mac]
+
+        def found(a: Topology, b: Topology) -> list[str]:
+            return [describe(c) for c in compare(a, b)]
+
+        self.assertEqual(found(unplaced, placed), [])
+        self.assertEqual(found(placed, unplaced), [])
+        self.assertEqual(found(absent, unplaced), [
+            f"sw2: {mac} (10.0.0.21) appeared. Port not known: only seen on the link between switches"])
+        self.assertEqual(found(unplaced, absent), [
+            f"sw2: {mac} (10.0.0.21) left or went quiet. Port not known: only seen on the link between switches"])
+        moved = later(self.old)
+        next(m for m in moved.devices[0].mac_table if m.mac == mac).port = "Gi0/3"
+        self.assertEqual(found(self.old, moved), [
+            f"sw1: {mac} (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/3 (desk 3)"])
+
+    def test_unplugged_device_still_listed_by_the_next_switch(self):
+        """sw2 remembers it for up to 5 minutes after its port on sw1 went down."""
+        mac = "00:11:22:00:00:01"  # on Gi0/2
+        self.old.devices.append(Device(
+            "10.0.0.3", "ssh", sys_name="sw2", interfaces=[Interface(None, "Gi0/14", alias="to sw1", oper_status="up")],
+            neighbors=[Neighbor("CDP", "GigabitEthernet0/14", "sw1.home.arpa", "GigabitEthernet0/4", capabilities=["switch"])],
+            mac_table=[MacEntry(mac, "Gi0/14"), MacEntry("00:11:22:00:00:02", "Gi0/14")], uptime_seconds=100_000))
+        self.old.devices[0].neighbors.append(
+            Neighbor("CDP", "GigabitEthernet0/4", "sw2.home.arpa", "GigabitEthernet0/14", capabilities=["switch"]))
+        self.old.devices[0].poe = []
+        self.old.answered = {}
+        for answered, expected in (({}, "left"), ({mac: "10.0.0.21"}, "left this port, but still answers")):
+            self.new = later(self.old)
+            self.sw = self.new.devices[0]
+            self.unplug(self.sw.interfaces[1])
+            self.new.answered = answered
+            with self.subTest(answered=answered):
+                self.assertEqual(self.changes(), [f"Gi0/2 (desk 2) went down. Device {mac} (10.0.0.21) {expected}."])
+
+        self.new.answered = {}
+        compare(self.old, self.new)
+        forgotten = later(self.new)
+        forgotten.devices[1].mac_table = [m for m in forgotten.devices[1].mac_table if m.mac != mac]
+        self.assertEqual([describe(c) for c in compare(self.new, forgotten)], [])  # not reported a second time
+
+    def test_unplugged_device_is_reported_once_and_comes_back(self):
+        """Whether or not IPs were looked up, and though sw2 listed it all along."""
+        mac = "00:11:22:00:00:01"  # on Gi0/2
+        self.old.devices.append(Device(
+            "10.0.0.3", "ssh", sys_name="sw2", interfaces=[Interface(None, "Gi0/14", alias="to sw1", oper_status="up")],
+            neighbors=[Neighbor("CDP", "GigabitEthernet0/14", "sw1.home.arpa", "GigabitEthernet0/4", capabilities=["switch"])],
+            mac_table=[MacEntry(mac, "Gi0/14"), MacEntry("00:11:22:00:00:02", "Gi0/14")], uptime_seconds=100_000))
+        self.old.devices[0].neighbors.append(
+            Neighbor("CDP", "GigabitEthernet0/4", "sw2.home.arpa", "GigabitEthernet0/14", capabilities=["switch"]))
+        self.old.devices[0].poe = []
+
+        def next_scan(a: Topology, b: Topology) -> tuple[list[str], Topology]:
+            changes = [describe(c) for c in compare(a, b)]
+            return changes, Topology.from_dict(json.loads(json.dumps(b.to_dict())))
+
+        for answered in (None, {}):
+            with self.subTest(answered=answered):
+                first = later(self.old)
+                first.answered = answered
+                unplugged = later(first)
+                self.sw = unplugged.devices[0]
+                self.unplug(self.sw.interfaces[1])
+                changes, unplugged = next_scan(first, unplugged)
+                self.assertEqual(changes, [f"sw1: Gi0/2 (desk 2) went down. Device {mac} (10.0.0.21) left."])
+
+                changes, still_listed = next_scan(unplugged, later(unplugged))
+                self.assertEqual(changes, [])
+                forgotten = later(still_listed)
+                forgotten.devices[1].mac_table = [m for m in forgotten.devices[1].mac_table if m.mac != mac]
+                self.assertEqual(next_scan(still_listed, forgotten)[0], [])
+
+                back = later(first, 3)
+                self.assertEqual(next_scan(still_listed, back)[0],
+                                 [f"sw1: Gi0/2 (desk 2) came up. Device {mac} (10.0.0.21) appeared."])
+
+    def test_quiet_devices_have_not_left(self):
+        mac = "00:11:22:00:00:02"  # on Gi0/3
+        present = list(self.sw.mac_table)
+        self.sw.mac_table = [m for m in present if m.mac != mac]
+        self.new.answered = {mac: "10.0.0.22"}
+        self.assertEqual(self.changes(), [])
+        self.assertEqual([e.port for e in self.new.quiet], ["Gi0/3"])
+
+        saved = Topology.from_dict(json.loads(json.dumps(self.new.to_dict())))
+        for macs, answered, expected in (
+                (self.sw.mac_table, {mac: "10.0.0.22"}, []),  # still quiet
+                (present, {}, []),  # heard again: it never left, so it isn't back either
+                (self.sw.mac_table, {}, [f"{mac} (10.0.0.22) left. On sw1 Gi0/3 (desk 3)"]),
+                (self.sw.mac_table, None, [f"{mac} (10.0.0.22) left or went quiet. On sw1 Gi0/3 (desk 3)"])):
+            self.old, self.new = saved, later(saved)
+            self.new.devices[0].mac_table, self.new.answered = macs, answered
+            with self.subTest(expected=expected, answered=answered):
+                self.assertEqual(self.changes(), expected)
+
+        # Unplugged there, so it is somewhere else, whatever it answers
+        self.new.devices[0].interfaces[2].oper_status, self.new.answered = "down", {mac: "10.0.0.22"}
+        self.assertEqual(self.changes(), [f"Gi0/3 (desk 3) went down. Device {mac} (10.0.0.22) left this port, but still answers."])
+
+    def test_devices_that_answer_but_were_never_on_a_switch(self):
+        mac = "3c:a9:ab:f5:af:18"
+        self.new.answered = {mac: "10.0.0.77", "00:11:22:00:00:01": "10.0.0.21", "00:aa:00:00:00:01": "10.0.0.2"}
+        self.assertEqual(self.changes(), [])  # the earlier scan didn't look, so it may not be new
+        self.assertEqual([(e.mac, e.ip, e.switch) for e in self.new.quiet], [(mac, "10.0.0.77", "")])  # not the switch
+        self.old.answered = {}
+        self.assertEqual(self.changes(), [
+            f"{mac} (10.0.0.77) appeared for the first time. It answered, but isn't on a switch's list yet"])
+
+        saved = Topology.from_dict(json.loads(json.dumps(self.new.to_dict())))
+        self.old, self.new = saved, later(saved)
+        self.assertEqual(self.changes(), [])
+        self.new.devices[0].mac_table.append(MacEntry(mac, "Gi0/2"))  # now a switch hears it: nothing new
+        self.assertEqual((self.changes(), self.new.quiet), ([], []))
+        self.new.devices[0].mac_table.pop()
+        self.new.answered = {}
+        self.assertEqual(self.changes(), [f"{mac} (10.0.0.77) left. It wasn't on a switch's list"])
+
+    def test_moving_towards_a_switch_that_was_not_scanned_is_a_move(self):
+        next(m for m in self.sw.mac_table if m.mac == "00:11:22:00:00:02").port = "Gi0/1"  # leads to "core"
+        self.assertEqual(self.changes(), ["00:11:22:00:00:02 moved: sw1 Gi0/3 (desk 3) -> sw1 Gi0/1 (desk 1)"])
+
+
 class SavedTest(unittest.TestCase):
+    def setUp(self):
+        self.old = network()
+        self.new = later(self.old)
+
     def test_previous_scan_and_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -214,7 +354,7 @@ class SavedTest(unittest.TestCase):
             # A scan from an older version, without the summary of what earlier ones saw
             path = base / "2026-12-28_10-00-00" / "topology.json"
             data = json.loads(path.read_text(encoding="utf-8"))
-            del data["seen_before"], data["devices"][0]["addresses"]
+            del data["seen_before"], data["last_ips"], data["devices"][0]["addresses"]
             path.write_text(json.dumps(data), encoding="utf-8")
             self.assertEqual([c[:7] for c in run(1, "1")], ["02 left"])
             run(2, "1")
@@ -224,6 +364,61 @@ class SavedTest(unittest.TestCase):
                 f"02 came back, On sw1 Gi0/2 (desk 2), last seen {local_time('2026-12-28T10:00:00+00:00')}",
                 "03 appeared for the first time, On sw1 Gi0/2 (desk 2)"])
             self.assertRegex(changes[0], r"last seen \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+    def test_quiet_devices_are_named_with_their_last_port(self):
+        """Including one that an older version had already reported as gone."""
+        known, new = "36:b1:3f:33:99:1e", "3c:a9:ab:f5:af:18"
+        with tempfile.TemporaryDirectory() as tmp:
+            for hours, answered in enumerate((None, None, {}, {known: "10.0.0.8", new: "10.0.0.9"})):
+                topo = later(network(), hours)
+                topo.answered = answered
+                if hours == 0:
+                    topo.devices[0].mac_table.append(MacEntry(known, "Gi0/4"))
+                out = Path(tmp) / str(hours)
+                compare_with_previous(topo, out)
+                write_reports(topo, out)
+            back, first = [describe(c) for c in topo.changes]
+            self.assertRegex(back, rf"^sw1: {known} \(10.0.0.8, randomised address\) came back\. It answered, but isn't on a "
+                                   r"switch's list right now\. Last on sw1 Gi0/4 \(desk 4\), last seen 2026-")
+            self.assertIn(f"{new} (10.0.0.9) appeared for the first time", first)
+            log = (out / "scan.log").read_text(encoding="utf-8")
+            self.assertIn("2 device(s) answered, but aren't on a switch's list right now:", log)
+            self.assertIn(f"  {known} (10.0.0.8), last on sw1 Gi0/4 (desk 4), randomised address\n", log)
+            self.assertIn(f"  {new} (10.0.0.9), not seen on a switch yet\n", log)
+            self.assertIn(f"{known},10.0.0.8,sw1,Gi0/4 (desk 4),randomised address",
+                          (out / "quiet_devices.csv").read_text(encoding="utf-8"))
+            self.assertEqual([r[2] for r in change_sentences(topo)], ["Device", "Device", "Quiet", "Quiet"])
+
+    def test_scans_saved_with_only_the_macs_that_answered(self):
+        data = network().to_dict() | {"answered": ["36:b1:3f:33:99:1e"]}
+        old = Topology.from_dict(data)
+        new = later(old)
+        new.answered = {"36:b1:3f:33:99:1e": "10.0.0.8"}
+        self.assertEqual(compare(old, new), [])
+        self.assertEqual(len(new.quiet), 1)
+
+    def test_last_known_ip_of_a_device_that_left(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for hours, macs in enumerate(([MacEntry("00:11:22:00:00:01", "Gi0/2", ip="192.168.68.63")],
+                                          [MacEntry("00:11:22:00:00:01", "Gi0/2")],
+                                          [MacEntry("00:11:22:00:00:02", "Gi0/3")])):
+                topo = later(network(), hours)
+                topo.devices[0].mac_table = macs
+                out = Path(tmp) / str(hours)
+                compare_with_previous(topo, out)
+                write_reports(topo, out)
+                if hours == 1:  # as saved by the version that remembered MACs but not IPs
+                    data = json.loads((out / "topology.json").read_text(encoding="utf-8"))
+                    del data["last_ips"]
+                    (out / "topology.json").write_text(json.dumps(data), encoding="utf-8")
+            self.assertIn("00:11:22:00:00:01 (last known IP 192.168.68.63) left or went quiet", [f"{c.item} {c.change}" for c in topo.changes])
+
+    def test_worse_temperature_is_a_change(self):
+        rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 85 Degree Celsius\nTemperature State: YELLOW\n")
+        self.assertEqual(rows[0].status, "OK, YELLOW")
+        self.old.devices[0].environment, self.new.devices[0].environment = [Reading("Temperature", "58 °C", "OK")], rows
+        (change,) = compare(self.old, self.new)
+        self.assertEqual((change.before, change.after, change.level), ("OK", "OK, YELLOW", "warning"))
 
     def test_time_ranges(self):
         self.assertRegex(local_range("2026-06-24T12:08+00:00", "2026-06-24T12:39+00:00"),
@@ -238,6 +433,14 @@ class SavedTest(unittest.TestCase):
         d.mac_table = [MacEntry(f"00:11:22:00:01:{i:02}", "Gi0/4", vlan=v, ip=f"10.0.0.{i}")
                        for i in range(12, 0, -1) for v in (1, 2)]
         self.assertEqual(port_summary(d)[3]["ips"], ", ".join(f"10.0.0.{i}" for i in range(1, 13)))
+
+    def test_port_names_in_long_and_short_form(self):
+        d = Device("h", "ssh", interfaces=[Interface(None, "Gi0/11")],
+                   neighbors=[Neighbor("CDP", "GigabitEthernet0/11", "hm-sw-02", "GigabitEthernet0/1")],
+                   mac_table=[MacEntry("00:11:22:00:00:01", "GigabitEthernet0/11", ip="10.0.0.5")])
+        port = port_summary(d)[0]
+        self.assertEqual((port["neighbors"], port["mac_count"], port["ips"]),
+                         ("hm-sw-02 (GigabitEthernet0/1)", 1, "10.0.0.5"))
 
     def test_no_repeated_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -260,7 +463,11 @@ class SavedTest(unittest.TestCase):
         self.assertEqual(parse_age("00:12:34"), (timedelta(minutes=12, seconds=34),) * 2)
         self.assertIsNone(parse_age("never"))
         rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 58 Degree Celsius\nTemperature State: GREEN\n")
-        self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK, GREEN")])
+        self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK")])
+        rows = parse_environment("SYSTEM TEMPERATURE is OK\nFAN is OK\nSystem Temperature Value: 41 Degree Celsius\n"
+                                 "System Temperature State: GREEN\nYellow Threshold : 66 Degree Celsius\n")
+        self.assertEqual([(r.item, r.reading, r.status) for r in rows],
+                         [("System temperature", "41 °C, yellow at 66 °C", "OK"), ("Fan", "", "OK")])
 
 
 class SweepTest(unittest.TestCase):
@@ -288,6 +495,7 @@ class SweepTest(unittest.TestCase):
             MacEntry("00:11:22:33:44:99", "Gi0/1"), MacEntry("00:aa:00:00:00:01", "Gi0/2")])
         opts = ScanOptions(ssh_device_type="cisco_ios", ssh_collector=lambda *_: device, sweep="10.0.5.0/24")
         with mock.patch.object(sweep, "_send") as send, mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "RECHECK_SECONDS", 0), \
                 mock.patch.object(sweep, "read_arp_table", return_value=table):
             topo = asyncio.run(scan(["10.0.5.1"], opts))
         self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 254)
@@ -307,11 +515,24 @@ class SweepTest(unittest.TestCase):
                         mac_table=[MacEntry("00:11:22:33:44:99", "Gi0/1")])
         opts = ScanOptions(ssh_device_type="cisco_ios", ssh_collector=lambda *_: device, sweep=sweep.AUTO)
         with mock.patch.object(sweep, "_send") as send, mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "RECHECK_SECONDS", 0), \
                 mock.patch("switchscan.scanner.own_address", return_value=ipaddress.IPv4Address("192.168.68.60")), \
                 mock.patch.object(sweep, "read_arp_table", return_value={"00:11:22:33:44:99": {"192.168.71.254"}}):
             topo = asyncio.run(scan(["192.168.68.51"], opts))
         self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 1022)
         self.assertEqual(topo.devices[0].mac_table[0].ip, "192.168.71.254")
+
+    def test_old_arp_entries_are_not_answers(self):
+        gone, stays, fresh = {"00:11:22:00:00:01": {"10.0.5.1"}}, {"00:11:22:00:00:02": {"10.0.5.2"}}, {"00:11:22:00:00:03": {"10.0.5.3"}}
+        tables = [gone | stays, gone | stays | fresh, stays]  # before, while asking, after the old entries were rechecked
+        with mock.patch.object(sweep, "_send"), mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "RECHECK_SECONDS", 0), \
+                mock.patch.object(sweep, "read_arp_table", side_effect=tables):
+            looked_up, answered = asyncio.run(sweep.sweep(sweep.parse_subnets("10.0.5.0/25"), lambda _: None))
+        self.assertEqual(sorted(looked_up.values()), ["10.0.5.1", "10.0.5.2", "10.0.5.3"])
+        self.assertEqual(answered, {"00:11:22:00:00:02": "10.0.5.2", "00:11:22:00:00:03": "10.0.5.3"})
+        with mock.patch.object(sweep, "read_arp_table", side_effect=OSError("no arp")):
+            self.assertEqual(asyncio.run(sweep.sweep(sweep.parse_subnets("10.0.5.0/25"), lambda _: None)), ({}, None))
 
     def test_nothing_is_sent_unless_asked(self):
         with mock.patch.object(sweep, "_send") as send:
