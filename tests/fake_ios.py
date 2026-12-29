@@ -78,6 +78,7 @@ VLAN Name                             Status    Ports
 """,
     "show interfaces": """Vlan10 is up, line protocol is up
   Hardware is EtherSVI, address is 0011.2233.4401 (bia 0011.2233.4401)
+  Internet address is 192.168.68.51/22
 GigabitEthernet0/1 is up, line protocol is up (connected)
   Hardware is Gigabit Ethernet, address is 0011.2233.4481 (bia 0011.2233.4481)
   Input queue: 0/75/0/0 (size/max/drops/flushes); Total output drops: 7

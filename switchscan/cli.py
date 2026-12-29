@@ -11,7 +11,7 @@ import webbrowser
 from pathlib import Path
 from typing import Callable
 
-from .compare import compare_with, previous_scan, summary_lines
+from .compare import compare_with_previous, summary_lines
 from .report import FORMATS, run_folder, switch_folder_names, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
 from .snmp import AUTH_PROTOCOLS, PRIV_PROTOCOLS, SnmpCredentials
@@ -87,7 +87,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="skip temperature, PoE, spanning tree and inventory (read over SSH)")
     p.add_argument("--find-ips", nargs="?", const=AUTO, default="", metavar="SUBNETS",
                    help="find the IPs of devices the switches only know by MAC, by sending one packet to every "
-                        "address in SUBNETS (such as 192.168.1.0/24,192.168.2.0/24; default: this computer's /24)")
+                        "address in SUBNETS (such as 192.168.1.0/24,192.168.2.0/24; default: this computer's subnet)")
     p.add_argument("--must-be-up", default="", metavar="PORTS",
                    help="ports that should always be up, by number, name or description, such as "
                         "\"4,Gi0/12,NAS,core-sw1:Gi1/0/48\"; warn when they are down (uplinks are included anyway)")
@@ -370,7 +370,7 @@ def main(argv=None) -> int:
         raise SystemExit(f"unknown format(s): {', '.join(sorted(bad))}")
     name = topology_name(args, topo, name_prompter)
     out_dir = run_folder(Path(args.out), name)
-    compare_with(topo, previous_scan(out_dir))
+    compare_with_previous(topo, out_dir)
     written = write_reports(topo, out_dir, formats) + write_switch_folders(topo, out_dir)
 
     hosts_found = sum(1 for n in topo.nodes if n.kind == "host")

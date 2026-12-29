@@ -149,10 +149,12 @@ def build_device(host: str, parsed: dict, platform: str = "cisco_ios") -> Device
 
         d.uptime_seconds = parse_uptime(_get(row, "uptime"))
 
+    extra = {port: dict(fields) for port, fields in parsed.get("details", {}).items()}
+    d.addresses = [fields.pop("address") for fields in extra.values() if "address" in fields]
     for row in parsed.get("interfaces", []):
         status = _get(row, "status").lower()
         # "show interfaces" adds counters and the MAC, and has the description in full
-        details = {"alias": _get(row, "name"), **parsed.get("details", {}).get(norm_ifname(_get(row, "port")), {})}
+        details = {"alias": _get(row, "name"), **extra.get(norm_ifname(_get(row, "port")), {})}
         d.interfaces.append(
             Interface(
                 index=None,
@@ -184,8 +186,13 @@ def build_device(host: str, parsed: dict, platform: str = "cisco_ios") -> Device
     d.spanning_tree = list(parsed.get("stp", []))
     for tree in d.spanning_tree:
         age = parse_age(tree.last_change)
-        if age is not None:
-            tree.last_change_utc = (datetime.now(timezone.utc) - age).isoformat(timespec="minutes")
+        if age is None:
+            continue
+        shortest, longest = age
+        now = datetime.now(timezone.utc)
+        tree.last_change_utc = (now - shortest).isoformat(timespec="minutes")
+        if longest != shortest:  # a minute more, for the time it took to read the switch
+            tree.last_change_from_utc = (now - longest - timedelta(minutes=1)).isoformat(timespec="minutes")
     d.inventory = list(parsed.get("inventory", []))
     d.errors += hardware_warnings(d)
 

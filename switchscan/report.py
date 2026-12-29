@@ -10,11 +10,11 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from .compare import local_time, sentence
+from .compare import local_range, local_time, sentence
 from .health import check_summary, port_errors, shown_severity
 from .logtime import display
 from .model import Topology
-from .util import norm_hostname, norm_ifname
+from .util import natural_key, norm_hostname, norm_ifname
 
 FORMATS = ("json", "csv", "dot", "html")
 
@@ -54,10 +54,10 @@ def _write_csv(path: Path, header: list[str], rows) -> Path:
 def port_summary(device) -> list[dict]:
     """One row per interface: status, VLAN, neighbor and learned MACs."""
     macs = Counter(m.port for m in device.mac_table)
-    ips: dict[str, list[str]] = {}
+    ips: dict[str, dict[str, None]] = {}  # port -> its IPs, each once though a MAC can be in several VLANs
     for m in device.mac_table:
         if m.ip:
-            ips.setdefault(m.port, []).append(m.ip)
+            ips.setdefault(m.port, {})[m.ip] = None
     neigh: dict[str, dict[str, str]] = {}
     for n in device.neighbors:
         name = n.remote_name or n.remote_chassis_id
@@ -70,7 +70,7 @@ def port_summary(device) -> list[dict]:
             "port": i.name, "description": i.alias, "type": i.type,
             "admin": i.admin_status, "oper": i.oper_status, "speed_mbps": i.speed_mbps, "duplex": i.duplex,
             "vlan": i.vlan, "neighbors": "; ".join(neigh.get(i.name, {}).values()),
-            "mac_count": macs.get(i.name, 0), "ips": ", ".join(ips.get(i.name, [])[:5]),
+            "mac_count": macs.get(i.name, 0), "ips": ", ".join(sorted(ips.get(i.name, {}), key=natural_key)),
         })
     return rows
 
@@ -119,7 +119,7 @@ HEALTH_TABLES = {  # title -> (file name, columns, rows of one device); read ove
                        "Blocked ports", "Inconsistent ports"],
                       lambda d: [[s.instance, s.protocol, s.root, s.root_port, s.topology_changes,
                                   f"{s.last_change} before scan" if s.last_change else "",
-                                  local_time(s.last_change_utc), s.last_change_port,
+                                  local_range(s.last_change_from_utc, s.last_change_utc), s.last_change_port,
                                   ", ".join(s.blocked_ports), ", ".join(s.inconsistent_ports)]
                                  for s in d.spanning_tree]),
     "Inventory": ("inventory", ["Name", "Description", "Model", "Version", "Serial number"],
@@ -278,6 +278,7 @@ def to_html(topo: Topology) -> str:
         d["port_errors"] = port_error_rows(dev)
         d["log_rows"] = log_rows(dev)
         d["health"] = {title: rows_of(dev) for title, (_, _, rows_of) in HEALTH_TABLES.items()}
+    del data["seen_before"]  # only used for comparing
     data["change_rows"] = change_sentences(topo)
     data["compared_with"] = local_time(topo.compared_with)
     data["health_columns"] = {title: columns for title, (_, columns, _) in HEALTH_TABLES.items()

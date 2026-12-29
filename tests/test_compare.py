@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import ipaddress
+import json
+import shutil
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -14,11 +17,12 @@ from pathlib import Path
 from unittest import mock
 
 from switchscan import sweep, watch
-from switchscan.compare import compare, compare_with, describe, previous_scan
+from switchscan.compare import (
+    compare, compare_with, compare_with_previous, describe, earlier_scans, local_range, local_time)
 from switchscan.demo import demo_walker_factory
 from switchscan.hardware import parse_age, parse_environment
 from switchscan.model import Device, Interface, InventoryItem, LogEntry, MacEntry, Neighbor, PoePort, Reading, StpInstance, Topology
-from switchscan.report import change_rows, log_rows, to_dot, write_reports, write_switch_folders
+from switchscan.report import change_rows, log_rows, port_summary, to_dot, write_reports, write_switch_folders
 from switchscan.scanner import UNLIMITED, ScanOptions, scan
 
 
@@ -184,16 +188,56 @@ class SavedTest(unittest.TestCase):
             (base / "2026-12-28_10-30-00" / "topology.json").write_text("broken")
             write_reports(network(), base / "2026-12-28_12-00-00")  # later, so not "previous"
             out = base / "2026-12-28_11-00-00"
-            self.assertIsNone(previous_scan(base / "2026-12-28_09-00-00"))
+            self.assertEqual(list(earlier_scans(base / "2026-12-28_09-00-00")), [])
 
-            compare_with(new, previous_scan(out))
+            compare_with_previous(new, out)
             self.assertIn("no changes since", change_rows(new)[0][4])
             new.devices[0].interfaces[0].oper_status = "down"
-            compare_with(new, previous_scan(out))
+            compare_with_previous(new, out)
             write_reports(new, out)
             self.assertIn("info,Port,Gi0/1 (desk 1),went down", (out / "changes.csv").read_text(encoding="utf-8"))
             self.assertIn("Gi0/1 (desk 1) went down", (out / "scan.log").read_text(encoding="utf-8"))
             self.assertEqual(Topology.from_dict(new.to_dict()).changes, new.changes)
+
+    def test_returning_devices(self):
+        def run(hours: int, *macs: str) -> list[str]:
+            topo = later(network(), hours)
+            topo.devices[0].mac_table = [MacEntry(f"00:11:22:00:00:0{m}", "Gi0/2") for m in macs]
+            out = base / f"2026-12-28_{10 + hours}-00-00"
+            compare_with_previous(topo, out)
+            write_reports(topo, out)
+            return [f"{c.item[-2:]} {c.change}, {c.details}" for c in topo.changes]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            run(0, "1", "2")
+            # A scan from an older version, without the summary of what earlier ones saw
+            path = base / "2026-12-28_10-00-00" / "topology.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            del data["seen_before"], data["devices"][0]["addresses"]
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual([c[:7] for c in run(1, "1")], ["02 left"])
+            run(2, "1")
+            shutil.rmtree(base / "2026-12-28_10-00-00")  # still remembered without the scan itself
+            changes = run(3, "1", "2", "3")
+            self.assertEqual(changes, [
+                f"02 came back, On sw1 Gi0/2 (desk 2), last seen {local_time('2026-12-28T10:00:00+00:00')}",
+                "03 appeared for the first time, On sw1 Gi0/2 (desk 2)"])
+            self.assertRegex(changes[0], r"last seen \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+    def test_time_ranges(self):
+        self.assertRegex(local_range("2026-06-24T12:08+00:00", "2026-06-24T12:39+00:00"),
+                         r"^2026-06-24 \d\d:08 to \d\d:39$")
+        self.assertRegex(local_range("2026-06-20T12:08+00:00", "2026-06-24T12:39+00:00"),
+                         r"^2026-06-20 \d\d:08 to 2026-06-24 \d\d:39$")
+        self.assertRegex(local_range("", "2026-06-24T12:39+00:00"), r"^2026-06-24 \d\d:39$")
+        self.assertEqual(local_range("", ""), "")
+
+    def test_every_ip_on_a_port_is_listed_once(self):
+        d = network().devices[0]
+        d.mac_table = [MacEntry(f"00:11:22:00:01:{i:02}", "Gi0/4", vlan=v, ip=f"10.0.0.{i}")
+                       for i in range(12, 0, -1) for v in (1, 2)]
+        self.assertEqual(port_summary(d)[3]["ips"], ", ".join(f"10.0.0.{i}" for i in range(1, 13)))
 
     def test_no_repeated_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -211,9 +255,9 @@ class SavedTest(unittest.TestCase):
         self.assertIn('label="a\\"b\\\\c\\n10.0.99.1"', to_dot(topo))
 
     def test_ages_and_one_temperature_row(self):
-        self.assertEqual(parse_age("3d23h"), timedelta(days=3, hours=23))
-        self.assertEqual(parse_age("1y2w"), timedelta(days=379))
-        self.assertEqual(parse_age("00:12:34"), timedelta(minutes=12, seconds=34))
+        self.assertEqual(parse_age("3d23h"), (timedelta(days=3, hours=23), timedelta(days=4)))
+        self.assertEqual(parse_age("1y2w"), (timedelta(days=379), timedelta(days=386)))
+        self.assertEqual(parse_age("00:12:34"), (timedelta(minutes=12, seconds=34),) * 2)
         self.assertIsNone(parse_age("never"))
         rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 58 Degree Celsius\nTemperature State: GREEN\n")
         self.assertEqual([(r.item, r.reading, r.status) for r in rows], [("Temperature", "58 °C", "OK, GREEN")])
@@ -249,6 +293,25 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 254)
         self.assertEqual([m.ip for m in topo.devices[0].mac_table], ["10.0.5.9", ""])  # the second is proxy ARP
         self.assertIn("1 of 2 MAC addresses have an IP", topo.scan_log[-2])
+
+    def test_subnet_size_comes_from_the_switch(self):
+        def size(ip: str, *addresses: str) -> tuple[str, bool]:
+            net, remark = sweep.own_subnet(ipaddress.IPv4Address(ip), [Device("h", "ssh", addresses=list(addresses))])
+            return str(net), bool(remark)
+
+        self.assertEqual(size("192.168.70.9", "10.0.0.1/24", "192.168.68.51/22"), ("192.168.68.0/22", False))
+        self.assertEqual(size("192.168.70.9", "10.0.0.1/24", "192.168.70.1/32", "nonsense"), ("192.168.70.0/24", True))
+        self.assertEqual(size("10.1.70.9", "10.1.0.1/16"), ("10.1.68.0/22", True))
+
+        device = Device("192.168.68.51", "ssh", sys_name="sw", addresses=["192.168.68.51/22"],
+                        mac_table=[MacEntry("00:11:22:33:44:99", "Gi0/1")])
+        opts = ScanOptions(ssh_device_type="cisco_ios", ssh_collector=lambda *_: device, sweep=sweep.AUTO)
+        with mock.patch.object(sweep, "_send") as send, mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch("switchscan.scanner.own_address", return_value=ipaddress.IPv4Address("192.168.68.60")), \
+                mock.patch.object(sweep, "read_arp_table", return_value={"00:11:22:33:44:99": {"192.168.71.254"}}):
+            topo = asyncio.run(scan(["192.168.68.51"], opts))
+        self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 1022)
+        self.assertEqual(topo.devices[0].mac_table[0].ip, "192.168.71.254")
 
     def test_nothing_is_sent_unless_asked(self):
         with mock.patch.object(sweep, "_send") as send:

@@ -19,7 +19,7 @@ from .health import check_summary, describe, has_errors, port_errors
 from .model import Device, Neighbor, Topology
 from .snmp import SnmpCredentials, SnmpWalker, Walker
 from .snmp_collect import SnmpCollector
-from .sweep import AUTO, fill_ips, own_subnet, parse_subnets, sweep
+from .sweep import AUTO, fill_ips, own_address, own_subnet, parse_subnets, sweep
 from .topology import build_topology
 from .util import norm_hostname, norm_ifname
 
@@ -162,12 +162,8 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
 
     # Before the switches are read, so that a scanned router has the answers in its ARP table too
     looked_up: dict[str, str] = {}
-    if opts.sweep:
-        subnets = [own_subnet(seeds[0])] if opts.sweep == AUTO else parse_subnets(opts.sweep)
-        if subnets == [None]:
-            opts.progress("not looking up IP addresses: this computer isn't on a private IPv4 network")
-        else:
-            looked_up = await sweep(subnets, opts.progress)
+    if opts.sweep and opts.sweep != AUTO:
+        looked_up = await sweep(parse_subnets(opts.sweep), opts.progress)
 
     # host -> SSH device type ("" = use the one the user chose)
     frontier: dict[str, str] = {h: "" for h in seeds}
@@ -240,6 +236,15 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
         for warning in watch.down_ports(d):
             d.errors.append(warning)
             opts.progress(f"warning: {d.id}: {warning}")
+    if opts.sweep == AUTO and devices:  # afterwards, because the switches know how large the subnet is
+        own = own_address(devices[0].host)
+        if own is None:
+            opts.progress("not looking up IP addresses: this computer isn't on a private IPv4 network")
+        else:
+            subnet, remark = own_subnet(own, devices)
+            if remark:
+                opts.progress(f"note: {remark}")
+            looked_up = await sweep([subnet], opts.progress)
     fill_ips(devices, looked_up)
     if looked_up:
         entries = {m.mac: m.ip for d in devices for m in d.mac_table}

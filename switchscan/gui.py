@@ -134,7 +134,7 @@ class Table(ttk.Frame):
         font = nametofont("TkDefaultFont")
         for i, name in enumerate(self.columns):
             longest = max([name + "  ▲", *(r[i] for r in rows[:300])], key=len)
-            width = min(self._px(700 if name in ("Message", "What changed") else 360), font.measure(longest) + self._px(18))
+            width = min(self._px({"Message": 700, "What changed": 900, "IPs": 1500}.get(name, 360)), font.measure(longest) + self._px(18))
             self.tree.column(i, width=max(self._px(60), width), stretch=False)
         self.refresh()
 

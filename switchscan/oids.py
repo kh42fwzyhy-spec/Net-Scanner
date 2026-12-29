@@ -9,6 +9,9 @@ SYS_CONTACT = SYSTEM + ".4.0"
 SYS_NAME = SYSTEM + ".5.0"
 SYS_LOCATION = SYSTEM + ".6.0"
 
+# IP-MIB: the switch's own addresses
+IP_NETMASK = "1.3.6.1.2.1.4.20.1.3"
+
 # IF-MIB
 IF_DESCR = "1.3.6.1.2.1.2.2.1.2"
 IF_TYPE = "1.3.6.1.2.1.2.2.1.3"

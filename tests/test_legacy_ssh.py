@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import unittest
+from datetime import datetime
 
 import paramiko
 
@@ -132,7 +133,10 @@ class OldSwitchCollectTest(unittest.TestCase):
         self.assertIn(("47 °C, yellow at 80 °C, red at 90 °C", "OK, GREEN"), [(r.reading, r.status) for r in d.environment])
         self.assertEqual([(p.port, p.oper, p.watts) for p in d.poe],
                          [("Gi0/1", "off", 0.0), ("Gi0/2", "on", 15.4), ("Gi0/3", "faulty", 0.0)])
+        self.assertEqual(d.addresses, ["192.168.68.51/22"])
         first, second = d.spanning_tree
+        start, end = map(datetime.fromisoformat, (first.last_change_from_utc, first.last_change_utc))
+        self.assertAlmostEqual((end - start).total_seconds(), 3660, delta=60)  # "3d23h" can be up to an hour more
         self.assertEqual((first.root_port, first.topology_changes, first.last_change_port, first.blocked_ports),
                          ("GigabitEthernet0/1", 12, "GigabitEthernet0/1", ["GigabitEthernet0/2"]))
         self.assertEqual((second.root, second.inconsistent_ports), ("this switch", ["GigabitEthernet0/3"]))

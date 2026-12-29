@@ -22,13 +22,19 @@ def parse_uptime(text: str) -> int | None:
     return sum(int(n) * units[unit] for n, unit in parts) if parts else None
 
 
-def parse_age(text: str) -> timedelta | None:
-    """"3d23h", "1w2d", "1y5w" or "00:12:34", as Cisco shows how long ago something happened."""
+def parse_age(text: str) -> tuple[timedelta, timedelta] | None:
+    """The shortest and longest time that "3d23h", "1w2d", "1y5w" or "00:12:34" can stand for.
+
+    Cisco leaves out the smaller units, so "3d23h" is anything up to an hour more than that."""
     if m := re.fullmatch(r"(\d+):(\d\d):(\d\d)", text):
-        return timedelta(hours=int(m[1]), minutes=int(m[2]), seconds=int(m[3]))
-    days = {"y": 365, "w": 7, "d": 1, "h": 1 / 24}
+        exact = timedelta(hours=int(m[1]), minutes=int(m[2]), seconds=int(m[3]))
+        return exact, exact
+    units = {"y": timedelta(days=365), "w": timedelta(weeks=1), "d": timedelta(days=1), "h": timedelta(hours=1)}
     parts = re.findall(r"(\d+)([ywdh])", text)
-    return timedelta(days=sum(int(n) * days[u] for n, u in parts)) if parts else None
+    if not parts:
+        return None
+    shortest = sum((int(n) * units[u] for n, u in parts), timedelta())
+    return shortest, shortest + units[parts[-1][1]]
 
 
 def parse_environment(text: str) -> list[Reading]:

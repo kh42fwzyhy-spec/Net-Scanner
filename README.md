@@ -228,7 +228,8 @@ You can supply secrets through environment variables, so they don't end up in sh
 Each scan is compared with the previous one saved under the same name: switches found, lost or
 restarted; ports that went up or down or changed speed, duplex, VLAN or description; growing error
 counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and devices that
-appeared, left or moved to another port. Phones and tablets often use made-up MAC addresses that they
+appeared, came back, left or moved to another port. "Came back" means an earlier scan with the same name
+saw the device, and says when. Phones and tablets often use made-up MAC addresses that they
 change now and then; those are marked "randomised address".
 
 A cable being unplugged is one line, such as "Gi0/2 (Steam Deck) went down. Device 38:7c:76:3f:19:a0
@@ -253,10 +254,13 @@ name. The comparison reads the earlier `topology.json`, so `--format` must inclu
 ## Finding IP addresses
 
 A switch that doesn't route knows its devices by MAC address, with few IPs. **Find IPs** in the app, or
-`--find-ips` on the command line, fills most of them in: before the scan, it sends one tiny packet to
-every address on this computer's subnet (a /24) and notes which MAC address answers. This works even for
+`--find-ips` on the command line, fills most of them in: it sends one tiny packet to
+every address on this computer's subnet and notes which MAC address answers. This works even for
 devices that ignore pings. It is off by default because it contacts every device, which security
 monitoring may notice.
+
+The size of the subnet comes from a scanned switch with an address on it (`Internet address is
+192.168.68.51/22`). If none has one, a /24 is assumed, and the scan log says so.
 
 It finds devices on the subnets this computer is directly connected to. Naming other subnets
 (`--find-ips 192.168.1.0/24,10.0.5.0/24`) helps when their router is scanned too. Only private

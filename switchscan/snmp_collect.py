@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 from datetime import datetime, timedelta, timezone
 
 from . import oids
@@ -110,6 +111,7 @@ class SnmpCollector:
         await self._lldp()
         await self._cdp()
         await self._vlans()
+        await self._addresses()
         await self._arp()
         if self.collect_macs:
             await self._mac_table()
@@ -345,6 +347,13 @@ class SnmpCollector:
         self.device.vlans = [Vlan(id=v, name=n) for v, n in sorted(vlans.items())]
 
     # --- ARP --------------------------------------------------------------
+    async def _addresses(self) -> None:
+        for idx, mask in column(await self._walk(oids.IP_NETMASK), oids.IP_NETMASK).items():
+            try:
+                self.device.addresses.append(ipaddress.IPv4Interface(f"{'.'.join(map(str, idx))}/{mask}").with_prefixlen)
+            except ValueError:
+                continue
+
     async def _arp(self) -> None:
         rows = await self._walk(oids.IP_NET_TO_MEDIA_PHYS)
         for idx, mac in column(rows, oids.IP_NET_TO_MEDIA_PHYS).items():

@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from .hardware import is_fault, is_poe_fault
 from .health import COUNTERS
@@ -43,27 +43,50 @@ def load_topology(path: Path) -> Topology:
     return Topology.from_dict(data)
 
 
-def previous_scan(out_dir: Path) -> Topology | None:
-    """The newest readable scan saved before ``out_dir`` under the same name."""
+def earlier_scans(out_dir: Path) -> Iterator[Topology]:
+    """The readable scans saved before ``out_dir`` under the same name, newest first."""
     try:
         earlier = [p for p in out_dir.parent.iterdir() if natural_key(p.name) < natural_key(out_dir.name)]
     except OSError:
-        return None
+        return
     for folder in sorted(earlier, key=lambda p: natural_key(p.name), reverse=True):
         try:
             topo = load_topology(folder / "topology.json")
         except (OSError, ValueError):
             continue
         if topo.devices:
-            return topo
-    return None
+            yield topo
 
 
-def local_time(iso: str) -> str:
+def local_time(iso: str, timespec: str = "seconds") -> str:
     try:
-        return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
+        return datetime.fromisoformat(iso).astimezone().replace(tzinfo=None).isoformat(" ", timespec)
     except ValueError:
         return iso
+
+
+def local_range(start: str, end: str) -> str:
+    """"2026-12-24 21:08 to 22:09", or one time if there is no ``start``."""
+    a, b = local_time(start, "minutes"), local_time(end, "minutes")
+    if not a:
+        return b
+    return f"{a} to {b.removeprefix(a[:11])}"
+
+
+def compare_with_previous(topo: Topology, out_dir: Path) -> None:
+    """Compare with the last scan of the same name, and look up which MACs older ones saw."""
+    previous = None
+    seen: dict[str, str] = {}
+    for old in earlier_scans(out_dir):
+        previous = previous or old
+        for d in old.devices:
+            for m in d.mac_table:
+                seen.setdefault(m.mac, old.scanned_at)
+        if old.seen_before:  # it already sums up the ones before it
+            seen = old.seen_before | seen
+            break
+    topo.seen_before = seen
+    compare_with(topo, previous)
 
 
 def compare_with(topo: Topology, old: Topology | None) -> None:
@@ -289,19 +312,26 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
 
     out = []
 
-    def report(mac: str, e, what: str, link_state: str) -> None:
+    def report(mac: str, e, what: str, link_state: str, last_seen: str = "") -> None:
+        seen = f"last seen {local_time(last_seen)}" if last_seen else ""
         link = links.get((e.switch, norm_ifname(e.port)))
         if link and link.change == link_state:
-            link.notes.append(f"Device {device(mac, e)} {what}")
+            link.notes.append(f"Device {device(mac, e)} {what}" + (f" ({seen})" if seen else ""))
         else:
-            out.append(Change(e.switch, "Device", device(mac, e), what, details=f"On {where(e)}"))
+            out.append(Change(e.switch, "Device", device(mac, e), what,
+                              details=f"On {where(e)}" + (f", {seen}" if seen else "")))
 
     for mac, e in after.items():
         was = before.get(mac)
         if norm_hostname(e.switch) not in comparable:
             continue
         if was is None:
-            report(mac, e, "appeared", "came up")
+            last_seen = new.seen_before.get(mac, "")
+            if last_seen and last_seen <= old.scanned_at:
+                report(mac, e, "came back", "came up", last_seen)
+            else:
+                report(mac, e, "appeared for the first time" if new.seen_before and not last_seen else "appeared",
+                       "came up")
         elif norm_hostname(was.switch) in comparable:
             if (was.switch, norm_ifname(was.port)) != (e.switch, norm_ifname(e.port)):
                 out.append(Change(e.switch, "Device", device(mac, e), "moved", where(was), where(e)))

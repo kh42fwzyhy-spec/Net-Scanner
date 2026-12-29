@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .classify import AP, HOST, INFRA, PHONE, classify
-from .compare import compare_with, load_topology, previous_scan, summary_lines  # noqa: F401 (used by gui)
+from .compare import compare_with, compare_with_previous, load_topology, summary_lines  # noqa: F401 (used by gui)
 from .model import Node, Topology
 from .report import HEALTH_TABLES, change_sentences, log_rows, port_error_rows, port_summary, run_folder, write_reports, write_switch_folders
 from .scanner import UNLIMITED, ScanOptions, scan
@@ -265,7 +265,7 @@ class ScanJob:
 def save_run(topo: Topology, out_base: Path, name: str = "") -> Path:
     """Save a scan the way the command line does: ``out_base/<name>/<date_time>/``."""
     out_dir = run_folder(out_base, name or topo.devices[0].id)
-    compare_with(topo, previous_scan(out_dir))
+    compare_with_previous(topo, out_dir)
     write_reports(topo, out_dir)
     write_switch_folders(topo, out_dir)
     return out_dir

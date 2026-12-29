@@ -72,7 +72,9 @@ class StpInstance:
     topology_changes: int | None = None
     last_change: str = ""  # how long ago, as the switch shows it
     last_change_port: str = ""
-    last_change_utc: str = ""  # ISO 8601, approximate: the switch rounds to an hour or more
+    # ISO 8601. The switch rounds the age down, so the change was somewhere between these two times
+    last_change_from_utc: str = ""  # "" = the time below is exact
+    last_change_utc: str = ""
     blocked_ports: list[str] = field(default_factory=list)
     inconsistent_ports: list[str] = field(default_factory=list)
 
@@ -133,6 +135,7 @@ class Device:
     contact: str = ""
     location: str = ""
     chassis_id: str = ""
+    addresses: list[str] = field(default_factory=list)  # its own, with the subnet size: "192.168.68.51/22"
     interfaces: list[Interface] = field(default_factory=list)
     neighbors: list[Neighbor] = field(default_factory=list)
     mac_table: list[MacEntry] = field(default_factory=list)
@@ -216,6 +219,8 @@ class Topology:
     )
     compared_with: str = ""  # scanned_at of the earlier scan in ``changes``; "" = nothing to compare with
     changes: list[Change] = field(default_factory=list)
+    # MAC -> scanned_at of the last scan before this one that saw it, in any scan with the same name
+    seen_before: dict[str, str] = field(default_factory=dict)
     # What the scan did, line by line; saved as scan.log (not in the topology JSON)
     scan_log: list[str] = field(default_factory=list, repr=False)
 
@@ -248,6 +253,7 @@ class Topology:
                 include_hosts=bool(data.get("include_hosts", False)),
                 compared_with=str(data.get("compared_with", "")),
                 changes=[Change(**c) for c in data.get("changes", [])],
+                seen_before=dict(data.get("seen_before", {})),
                 scanned_at=str(data.get("scanned_at", "")),
             )
         except (KeyError, TypeError, ValueError, AttributeError) as exc:

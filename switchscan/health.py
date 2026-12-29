@@ -37,7 +37,7 @@ _INTERFACE = re.compile(r"[A-Za-z][A-Za-z-]*\d+(?:/\d+)*")
 
 
 def parse_interfaces(text: str) -> dict[str, dict]:
-    """Normalised port name -> Interface fields (counters, MAC, full description), from ``show interface(s)`` on IOS, NX-OS or EOS."""
+    """Normalised port name -> Interface fields (counters, MAC, full description) and "address", from ``show interface(s)`` on IOS, NX-OS or EOS."""
     ports: dict[str, dict] = {}
     current: dict | None = None
     for line in text.splitlines():
@@ -51,6 +51,8 @@ def parse_interfaces(text: str) -> dict[str, dict]:
             if mac:
                 current.setdefault("mac", fmt_mac(mac.group(1)))
             squeezed = " ".join(line.split())
+            if m := re.match(r"Internet address is (\d+(?:\.\d+){3}/\d+)", squeezed, re.I):
+                current["address"] = m.group(1)
             for name, pattern in _COUNTER_PATTERNS.items():
                 m = re.search(pattern, squeezed)
                 if m:

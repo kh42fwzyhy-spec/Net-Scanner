@@ -48,15 +48,37 @@ def parse_subnets(text: str) -> list[ipaddress.IPv4Network]:
     return subnets
 
 
-def own_subnet(toward: str) -> ipaddress.IPv4Network | None:
-    """The /24 around the address this computer uses to reach ``toward`` (nothing is sent)."""
+def own_address(toward: str) -> ipaddress.IPv4Address | None:
+    """The private address this computer uses to reach ``toward`` (nothing is sent)."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect((toward, DISCARD_PORT))
-            net = ipaddress.IPv4Network(f"{s.getsockname()[0]}/24", strict=False)
+            ip = ipaddress.IPv4Address(s.getsockname()[0])
     except (OSError, ValueError):
         return None
-    return net if net.is_private and not net.is_loopback else None
+    return ip if ip.is_private and not ip.is_loopback else None
+
+
+def own_subnet(ip: ipaddress.IPv4Address, devices: list[Device]) -> tuple[ipaddress.IPv4Network, str]:
+    """The subnet ``ip`` is on, and a remark if that isn't certain or not all of it can be looked up.
+
+    Its size comes from a scanned switch with an address on the same subnet."""
+    sizes = []
+    for text in (a for d in devices for a in d.addresses):
+        try:
+            net = ipaddress.IPv4Interface(text).network
+        except ValueError:
+            continue
+        if ip in net and net.prefixlen < 31:
+            sizes.append(net)
+    if not sizes:
+        return (ipaddress.IPv4Network(f"{ip}/24", strict=False),
+                "no scanned switch has an address on this computer's subnet, so its size is a guess")
+    net = min(sizes, key=lambda n: n.prefixlen)
+    if net.num_addresses > MAX_ADDRESSES:
+        part = ipaddress.IPv4Network(f"{ip}/22", strict=False)
+        return part, f"{net} is too large to look up in full, so only the part around this computer is"
+    return net, ""
 
 
 def parse_arp_table(text: str) -> dict[str, set[str]]:
