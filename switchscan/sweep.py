@@ -25,6 +25,7 @@ AUTO = "auto"
 MAX_ADDRESSES = 1024
 CHUNK = 128  # read the ARP table between chunks, because small caches forget old entries
 ANSWER_SECONDS = 1.5
+RECHECK_SECONDS = 9  # an old ARP entry is used for 5 seconds, then asked for 3 times, 1 second apart
 DISCARD_PORT = 9
 MAX_IPS_PER_MAC = 4  # more than this is a router answering for other devices (proxy ARP)
 
@@ -114,28 +115,43 @@ def _send(addresses: list[ipaddress.IPv4Address]) -> None:
                 pass  # "port unreachable" from an earlier address, or no route
 
 
-async def sweep(subnets: list[ipaddress.IPv4Network], progress: Callable[[str], None]) -> dict[str, str]:
-    """MAC -> IP for the devices that answered."""
+async def sweep(subnets: list[ipaddress.IPv4Network],
+                progress: Callable[[str], None]) -> tuple[dict[str, str], list[str] | None]:
+    """MAC -> IP for the devices found, and the MACs that certainly answered just now (None = can't tell)."""
     addresses = [ip for net in subnets for ip in net.hosts()]
     progress(f"looking up IP addresses in {', '.join(map(str, subnets))} ({len(addresses)} addresses) ...")
     found: dict[str, set[str]] = {}
-    for i in range(0, len(addresses), CHUNK):
-        _send(addresses[i : i + CHUNK])
-        await asyncio.sleep(ANSWER_SECONDS)
-        try:
+    answered: dict[str, set[str]] | None = None
+    try:
+        # A computer lists addresses it looked up earlier for some time after a device has gone
+        earlier = await asyncio.to_thread(read_arp_table)
+        table: dict[str, set[str]] = {}
+        for i in range(0, len(addresses), CHUNK):
+            _send(addresses[i : i + CHUNK])
+            await asyncio.sleep(ANSWER_SECONDS)
             table = await asyncio.to_thread(read_arp_table)
-        except (OSError, subprocess.SubprocessError) as exc:
-            progress(f"  could not read this computer's ARP table: {exc}")
-            break
-        for mac, ips in table.items():
-            found.setdefault(mac, set()).update(ips)
-    result = {}
-    for mac, ips in found.items():
-        inside = [ip for ip in map(ipaddress.IPv4Address, ips) if any(ip in net for net in subnets)]
-        if 0 < len(inside) <= MAX_IPS_PER_MAC:
-            result[mac] = str(min(inside))
-    progress(f"  {len(result)} device(s) answered")
-    return result
+            for mac, ips in table.items():
+                found.setdefault(mac, set()).update(ips)
+        if any(ipaddress.IPv4Address(ip) in net for ips in earlier.values() for ip in ips for net in subnets):
+            await asyncio.sleep(RECHECK_SECONDS)  # it checks those again when used, and drops the ones that are gone
+            table = await asyncio.to_thread(read_arp_table)
+        answered = {mac: (ips - earlier.get(mac, set())) | table.get(mac, set()) for mac, ips in found.items()}
+    except (OSError, subprocess.SubprocessError) as exc:
+        progress(f"  could not read this computer's ARP table: {exc}")
+
+    def one_ip(macs: dict[str, set[str]]) -> dict[str, str]:
+        result = {}
+        for mac, ips in macs.items():
+            inside = [ip for ip in map(ipaddress.IPv4Address, ips) if any(ip in net for net in subnets)]
+            if 0 < len(inside) <= MAX_IPS_PER_MAC:
+                result[mac] = str(min(inside))
+        return result
+
+    if answered is None:
+        return one_ip(found), None
+    confirmed = sorted(one_ip(answered))
+    progress(f"  {len(confirmed)} device(s) answered")
+    return one_ip(found), confirmed
 
 
 def fill_ips(devices: list[Device], looked_up: dict[str, str]) -> None:

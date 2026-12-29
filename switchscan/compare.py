@@ -116,11 +116,12 @@ def summary_lines(topo: Topology) -> list[str]:
     if not topo.compared_with:
         return []
     since = local_time(topo.compared_with)
+    quiet = [f"{len(topo.quiet)} quiet device(s) answered, so they are not reported as having left"] if topo.quiet else []
     if not topo.changes:
-        return [f"no changes since the scan of {since}"]
+        return [f"no changes since the scan of {since}", *quiet]
     warnings = sum(c.level == WARNING for c in topo.changes)
     return [f"{len(topo.changes)} change(s) since the scan of {since}" + (f", {warnings} to look at:" if warnings else ":"),
-            *(("  WARNING: " if c.level == WARNING else "  ") + describe(c) for c in topo.changes)]
+            *(("  WARNING: " if c.level == WARNING else "  ") + describe(c) for c in topo.changes), *quiet]
 
 
 def describe(c: Change) -> str:
@@ -305,6 +306,8 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
         between = {(d.id, norm_ifname(n.local_port)) for d in topo.devices for n in d.neighbors
                    if any(k and k.lower() in alias for k in (n.remote_chassis_id, norm_hostname(n.remote_name)))}
         found = {e.mac: e for e in locate_endpoints(topo.devices, alias)}
+        if topo is old:  # still there then, though the switches had forgotten them
+            found = {e.mac: e for e in topo.quiet} | found
         return found, {mac for mac, e in found.items() if (e.switch, norm_ifname(e.port)) in between}, with_macs
 
     before, unplaced_before, had = located(old)
@@ -354,7 +357,16 @@ def _macs(old: Topology, new: Topology, common, links: dict[tuple[str, str], _Li
                 out.append(Change(e.switch, "Device", device(mac, e), "moved", where(was), where(e)))
             elif was.ip and e.ip and was.ip != e.ip:
                 out.append(Change(e.switch, "Device", device(mac, e), "IP address changed", was.ip, e.ip))
+    down = {(d.id, norm_ifname(i.name)) for d in new.devices for i in d.interfaces if i.oper_status == "down"}
+    answered = set(new.answered or [])
+    new.quiet = []
     for mac, e in before.items():
         if mac not in after and norm_hostname(e.switch) in comparable:
-            report(mac, e, "left", "went down", unplaced=mac in unplaced_before)
+            port_down = (e.switch, norm_ifname(e.port)) in down
+            if mac in answered and not port_down:
+                new.quiet.append(e)
+            else:
+                # A switch forgets a device after 5 silent minutes, so that alone doesn't mean it left
+                certain = port_down or new.answered is not None
+                report(mac, e, "left" if certain else "left or went quiet", "went down", unplaced=mac in unplaced_before)
     return out

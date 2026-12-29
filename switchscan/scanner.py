@@ -162,8 +162,9 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
 
     # Before the switches are read, so that a scanned router has the answers in its ARP table too
     looked_up: dict[str, str] = {}
+    answered: list[str] | None = None
     if opts.sweep and opts.sweep != AUTO:
-        looked_up = await sweep(parse_subnets(opts.sweep), opts.progress)
+        looked_up, answered = await sweep(parse_subnets(opts.sweep), opts.progress)
 
     # host -> SSH device type ("" = use the one the user chose)
     frontier: dict[str, str] = {h: "" for h in seeds}
@@ -244,7 +245,7 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
             subnet, remark = own_subnet(own, devices)
             if remark:
                 opts.progress(f"note: {remark}")
-            looked_up = await sweep([subnet], opts.progress)
+            looked_up, answered = await sweep([subnet], opts.progress)
     fill_ips(devices, looked_up)
     if looked_up:
         entries = {m.mac: m.ip for d in devices for m in d.mac_table}
@@ -254,5 +255,6 @@ async def scan(seeds: list[str], opts: ScanOptions) -> Topology:
         opts.progress(f"warning: {warning}")
     opts.progress(f"\nfinished: {len(devices)} switch(es) scanned, {len(failures)} failed or skipped, "
                   f"{sum(has_errors(i) for d in devices for i in d.interfaces)} port(s) with errors")
+    topo.answered = answered
     topo.scan_log = log
     return topo

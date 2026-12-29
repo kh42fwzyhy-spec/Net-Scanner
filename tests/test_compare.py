@@ -129,7 +129,7 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(self.changes(), [
             "da:a1:19:00:00:05 (randomised address) appeared. On sw1 Gi0/2 (desk 2)",
             "00:11:22:00:00:01 (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/4 (desk 4)",
-            "00:11:22:00:00:02 left. On sw1 Gi0/3 (desk 3)"])
+            "00:11:22:00:00:02 left or went quiet. On sw1 Gi0/3 (desk 3)"])
 
     def test_health_neighbors_and_restart(self):
         self.sw.uptime_seconds = 600
@@ -202,11 +202,34 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(found(absent, unplaced), [
             f"sw2: {mac} (10.0.0.21) appeared. Port not known: only seen on the link between switches"])
         self.assertEqual(found(unplaced, absent), [
-            f"sw2: {mac} (10.0.0.21) left. Port not known: only seen on the link between switches"])
+            f"sw2: {mac} (10.0.0.21) left or went quiet. Port not known: only seen on the link between switches"])
         moved = later(self.old)
         next(m for m in moved.devices[0].mac_table if m.mac == mac).port = "Gi0/3"
         self.assertEqual(found(self.old, moved), [
             f"sw1: {mac} (10.0.0.21) moved: sw1 Gi0/2 (desk 2) -> sw1 Gi0/3 (desk 3)"])
+
+    def test_quiet_devices_have_not_left(self):
+        mac = "00:11:22:00:00:02"  # on Gi0/3
+        present = list(self.sw.mac_table)
+        self.sw.mac_table = [m for m in present if m.mac != mac]
+        self.new.answered = [mac]
+        self.assertEqual(self.changes(), [])
+        self.assertEqual([e.port for e in self.new.quiet], ["Gi0/3"])
+
+        saved = Topology.from_dict(json.loads(json.dumps(self.new.to_dict())))
+        for macs, answered, expected in (
+                (self.sw.mac_table, [mac], []),  # still quiet
+                (present, [], []),  # heard again: it never left, so it isn't back either
+                (self.sw.mac_table, [], [f"{mac} left. On sw1 Gi0/3 (desk 3)"]),
+                (self.sw.mac_table, None, [f"{mac} left or went quiet. On sw1 Gi0/3 (desk 3)"])):
+            self.old, self.new = saved, later(saved)
+            self.new.devices[0].mac_table, self.new.answered = macs, answered
+            with self.subTest(expected=expected, answered=answered):
+                self.assertEqual(self.changes(), expected)
+
+        # Unplugged there, so it is somewhere else, whatever it answers
+        self.new.devices[0].interfaces[2].oper_status, self.new.answered = "down", [mac]
+        self.assertEqual(self.changes(), [f"Gi0/3 (desk 3) went down. Device {mac} left."])
 
     def test_moving_towards_a_switch_that_was_not_scanned_is_a_move(self):
         next(m for m in self.sw.mac_table if m.mac == "00:11:22:00:00:02").port = "Gi0/1"  # leads to "core"
@@ -278,7 +301,7 @@ class SavedTest(unittest.TestCase):
                     data = json.loads((out / "topology.json").read_text(encoding="utf-8"))
                     del data["last_ips"]
                     (out / "topology.json").write_text(json.dumps(data), encoding="utf-8")
-            self.assertIn("00:11:22:00:00:01 (last known IP 192.168.68.63) left", [f"{c.item} {c.change}" for c in topo.changes])
+            self.assertIn("00:11:22:00:00:01 (last known IP 192.168.68.63) left or went quiet", [f"{c.item} {c.change}" for c in topo.changes])
 
     def test_worse_temperature_is_a_change(self):
         rows = parse_environment("TEMPERATURE is OK\nTemperature Value: 85 Degree Celsius\nTemperature State: YELLOW\n")
@@ -362,6 +385,7 @@ class SweepTest(unittest.TestCase):
             MacEntry("00:11:22:33:44:99", "Gi0/1"), MacEntry("00:aa:00:00:00:01", "Gi0/2")])
         opts = ScanOptions(ssh_device_type="cisco_ios", ssh_collector=lambda *_: device, sweep="10.0.5.0/24")
         with mock.patch.object(sweep, "_send") as send, mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "RECHECK_SECONDS", 0), \
                 mock.patch.object(sweep, "read_arp_table", return_value=table):
             topo = asyncio.run(scan(["10.0.5.1"], opts))
         self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 254)
@@ -381,11 +405,24 @@ class SweepTest(unittest.TestCase):
                         mac_table=[MacEntry("00:11:22:33:44:99", "Gi0/1")])
         opts = ScanOptions(ssh_device_type="cisco_ios", ssh_collector=lambda *_: device, sweep=sweep.AUTO)
         with mock.patch.object(sweep, "_send") as send, mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "RECHECK_SECONDS", 0), \
                 mock.patch("switchscan.scanner.own_address", return_value=ipaddress.IPv4Address("192.168.68.60")), \
                 mock.patch.object(sweep, "read_arp_table", return_value={"00:11:22:33:44:99": {"192.168.71.254"}}):
             topo = asyncio.run(scan(["192.168.68.51"], opts))
         self.assertEqual(sum(len(c.args[0]) for c in send.call_args_list), 1022)
         self.assertEqual(topo.devices[0].mac_table[0].ip, "192.168.71.254")
+
+    def test_old_arp_entries_are_not_answers(self):
+        gone, stays, fresh = {"00:11:22:00:00:01": {"10.0.5.1"}}, {"00:11:22:00:00:02": {"10.0.5.2"}}, {"00:11:22:00:00:03": {"10.0.5.3"}}
+        tables = [gone | stays, gone | stays | fresh, stays]  # before, while asking, after the old entries were rechecked
+        with mock.patch.object(sweep, "_send"), mock.patch.object(sweep, "ANSWER_SECONDS", 0), \
+                mock.patch.object(sweep, "RECHECK_SECONDS", 0), \
+                mock.patch.object(sweep, "read_arp_table", side_effect=tables):
+            looked_up, answered = asyncio.run(sweep.sweep(sweep.parse_subnets("10.0.5.0/25"), lambda _: None))
+        self.assertEqual(sorted(looked_up.values()), ["10.0.5.1", "10.0.5.2", "10.0.5.3"])
+        self.assertEqual(answered, ["00:11:22:00:00:02", "00:11:22:00:00:03"])
+        with mock.patch.object(sweep, "read_arp_table", side_effect=OSError("no arp")):
+            self.assertEqual(asyncio.run(sweep.sweep(sweep.parse_subnets("10.0.5.0/25"), lambda _: None)), ({}, None))
 
     def test_nothing_is_sent_unless_asked(self):
         with mock.patch.object(sweep, "_send") as send:

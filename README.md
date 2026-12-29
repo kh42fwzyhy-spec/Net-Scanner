@@ -229,7 +229,9 @@ Each scan is compared with the previous one saved under the same name: switches 
 restarted; ports that went up or down or changed speed, duplex, VLAN or description; growing error
 counters; neighbors, VLANs, PoE, spanning tree, hardware status and modules; and devices that
 appeared, came back, left or moved to another port. "Came back" means an earlier scan with the same name
-saw the device, and says when. Phones and tablets often use made-up MAC addresses that they
+saw the device, and says when. A switch forgets a device after about 5 silent minutes, so a missing one
+"left or went quiet". With [Find IPs](#finding-ip-addresses) on, devices that still answer aren't
+reported, and the others are said to have "left". Phones and tablets often use made-up MAC addresses that they
 change now and then; those are marked "randomised address".
 
 A cable being unplugged is one line, such as "Gi0/2 (Steam Deck) went down. Device 38:7c:76:3f:19:a0
